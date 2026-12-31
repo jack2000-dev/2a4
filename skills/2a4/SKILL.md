@@ -30,15 +30,19 @@ You make the engineering calls. Ask the user only about scope, cost, or product 
 - **Agent plan:** the orchestration mode, the exact number of workers, each worker's slice and owned paths, and why. Follow [`references/fan-out.md`](references/fan-out.md).
 - **Needs from the user:** permissions, environment setup, secrets, accounts, and access, each marked required or optional.
 
-## 3. Render the sheet
+## 3. Render and open for review
 
-Write a JSON spec in the shape of [`templates/spec.example.json`](templates/spec.example.json). Save it as `2a4-spec.json` in the workspace, or in a temporary folder if the repository should stay clean. Then render it, with the path to this skill's folder:
+Write a JSON spec in the shape of [`templates/spec.example.json`](templates/spec.example.json). Save it as `2a4-spec.json` in the workspace, or in a temporary folder if the repository should stay clean. Validate it first, then serve it in the browser, using the path to this skill's folder:
 
 ```bash
-python3 <this skill folder>/scripts/render_2a4.py 2a4-spec.json --out 2a4-spec.html
+python3 <this skill folder>/scripts/render_2a4.py 2a4-spec.json --check
+python3 <this skill folder>/scripts/render_2a4.py 2a4-spec.json --serve
 ```
 
-The script needs only Python 3.9 or later. Run it with `--check` to validate the spec without writing HTML. Fix every error it reports.
+The script needs only Python 3.9 or later and no packages. `--serve` starts a localhost server, opens the sheet in the user's browser, waits until they press **Approve & Build** or **Request Changes**, prints their edits and answers to stdout, and exits.
+
+- If your harness has a built-in browser preview or you are on a remote host, pass `--no-open` and open or share the printed `http://127.0.0.1:<port>/` URL.
+- If a live localhost server cannot be reached, render a standalone file instead (`--out 2a4-spec.html`) and let the user answer via **Copy Answers for Agent** or chat.
 
 **Page 1, portrait. Plan and questions.** Keep it dense enough to fit one page:
 
@@ -52,23 +56,22 @@ The script needs only Python 3.9 or later. Run it with `--check` to validate the
 
 **Page 2, landscape. Visuals.** The aim is that a person understands the whole system, and what they will get, at a glance:
 
-1. C4 diagram with `person`, `system`, `container`, `component`, `database`, and `external` nodes and labeled edges. Nodes can be dragged. If a draw.io tool is available, or the user asks for an editable diagram, also export a `.drawio.svg`.
+1. C4 diagram with `person`, `system`, `container`, `component`, `database`, and `external` nodes and labeled edges. Nodes can be dragged; updated positions are returned on submit. If a draw.io tool is available, or the user asks for an editable diagram, also export a `.drawio.svg`.
 2. Fan-out graph: orchestrator, then worker slices, then the verify and merge gate. The renderer draws this from the agent plan.
 3. Output preview: a wireframe, terminal transcript, message, or file sketch of the finished result.
 
 ## 4. Review gate
 
-Give the user:
+Before or alongside opening the sheet, give the user a short summary in chat: the Page 0 assumptions, the stack, the worker count, what you need from them, and the numbered questions (plus the URL or file path if you used `--no-open` or `--out`).
 
-- The path to `2a4-spec.html`. Open it in a preview pane if your harness has one.
-- A short summary in chat: the Page 0 assumptions, the stack, the worker count, what you need from them, and the numbered questions.
-- How to answer: edit the sheet and press **Copy Answers for Agent**, then paste, or reply in chat. Then say **go**.
+- **If the submission says `Decision: REVISE`:** apply their edits, answers, extra requirements, and any dragged C4 coordinates to `2a4-spec.json`, then run `--serve` again.
+- **If the submission says `Decision: APPROVE`** (or the user approves in chat): continue to step 5.
 
-Stop and wait.
+Do not write implementation code until the sheet is approved.
 
 ## 5. Build
 
-After the user answers and says go:
+After approval:
 
 1. Apply every answer, override, and extra requirement. Confirm each required item from "What I need from you" before you write code.
 2. Do the blocking steps yourself first: scaffolding, shared types, schemas, and contracts.
@@ -76,6 +79,6 @@ After the user answers and says go:
 4. Merge in dependency order, run every check, and verify the result on its real surface: the running app, the CLI, or the API.
 5. Delete `2a4-spec.*` if it does not belong in the repository.
 
-**Reply after step 4:** the sheet path, the intake summary, key decisions, what you need, and the numbered questions.
+**Reply if waiting on static review:** the sheet path or URL, the intake summary, key decisions, what you need, and the numbered questions.
 
 **Reply after step 5:** what you built, how the workers were split, the checks you ran with their results, and one next step.

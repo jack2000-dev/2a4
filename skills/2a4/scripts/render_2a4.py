@@ -7,6 +7,7 @@ Page 2: A4 Landscape (297mm x 210mm) — interactive drag-and-drop C4 architectu
         diagram, agent fan-out graph, and output preview.
 
 Usage:
+  python3 render_2a4.py spec.json --serve
   python3 render_2a4.py spec.json --out 2a4-spec.html
   python3 render_2a4.py spec.json --check
 """
@@ -14,9 +15,14 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hmac
 import html
 import json
+import secrets
 import sys
+import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -141,7 +147,7 @@ def render_fanout_svg(agents: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
-def render_html(spec: dict[str, Any]) -> str:
+def render_html(spec: dict[str, Any], *, serve_mode: bool = False, submit_token: str = "") -> str:
     title = spec.get("title", "2A4 Spec Sheet")
     subtitle = spec.get("subtitle", "Two-A4 Spec Sheet")
     date = spec.get("date", "")
@@ -237,6 +243,23 @@ def render_html(spec: dict[str, Any]) -> str:
     preview_text = "\n".join(preview_lines) if isinstance(preview_lines, list) else str(preview_lines)
 
     fanout_svg = render_fanout_svg(agents)
+    serve_flag = "true" if serve_mode else "false"
+    token_json = json.dumps(submit_token).replace("</", "<\\/")
+
+    if serve_mode:
+        toolbar_buttons = (
+            '<button class="btn btn-approve" id="btn-approve" onclick="submitReview(\'approve\')">Approve &amp; Build</button>'
+            '<button class="btn btn-revise" id="btn-revise" onclick="submitReview(\'revise\')">Request Changes</button>'
+            '<button class="btn" onclick="copyAnswers()">Copy Answers</button>'
+            '<button class="btn" onclick="resetLayout()">Reset Diagram</button>'
+            '<button class="btn" onclick="window.print()">Print / Save 2×A4 PDF</button>'
+        )
+    else:
+        toolbar_buttons = (
+            '<button class="btn btn-primary" onclick="copyAnswers()">Copy Answers for Agent</button>'
+            '<button class="btn" onclick="resetLayout()">Reset Diagram</button>'
+            '<button class="btn" onclick="window.print()">Print / Save 2×A4 PDF</button>'
+        )
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -292,9 +315,25 @@ def render_html(spec: dict[str, Any]) -> str:
     cursor: pointer;
   }}
   .btn:hover {{ background: #334155; }}
+  .btn:disabled {{ opacity: 0.55; cursor: not-allowed; }}
   .btn-primary {{ background: #2563eb; border-color: #3b82f6; }}
   .btn-primary:hover {{ background: #1d4ed8; }}
+  .btn-approve {{ background: #059669; border-color: #10b981; }}
+  .btn-approve:hover {{ background: #047857; }}
+  .btn-revise {{ background: #d97706; border-color: #f59e0b; }}
+  .btn-revise:hover {{ background: #b45309; }}
   .toast {{ font-size: 11px; color: #86efac; margin-left: 6px; }}
+  .submitted-banner {{
+    display: none;
+    max-width: 297mm;
+    margin: 0 auto 14px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-weight: 600;
+  }}
+  .submitted-banner.approve {{ display: block; background: #ecfdf5; color: #065f46; border: 1px solid #10b981; }}
+  .submitted-banner.revise {{ display: block; background: #fffbeb; color: #92400e; border: 1px solid #f59e0b; }}
 
   .sheet {{
     background: #ffffff;
@@ -554,7 +593,7 @@ def render_html(spec: dict[str, Any]) -> str:
   @page landscape-page {{ size: A4 landscape; margin: 0; }}
   @media print {{
     body {{ background: #ffffff; padding: 0; }}
-    .toolbar {{ display: none !important; }}
+    .toolbar, .submitted-banner {{ display: none !important; }}
     .sheet {{ margin: 0; box-shadow: none; border-radius: 0; }}
     .btn-mini {{ display: none !important; }}
   }}
@@ -568,11 +607,10 @@ def render_html(spec: dict[str, Any]) -> str:
     <span id="toast" class="toast"></span>
   </div>
   <div class="toolbar-actions">
-    <button class="btn btn-primary" onclick="copyAnswers()">Copy Answers for Agent</button>
-    <button class="btn" onclick="resetLayout()">Reset Diagram</button>
-    <button class="btn" onclick="window.print()">Print / Save 2×A4 PDF</button>
+    {toolbar_buttons}
   </div>
 </div>
+<div id="submitted-banner" class="submitted-banner" role="status" aria-live="polite"></div>
 
 <!-- PAGE 1: VERTICAL A4 (PORTRAIT) -->
 <section class="sheet sheet-portrait" aria-label="Page 1: Plan and Q&A">
@@ -695,6 +733,8 @@ def render_html(spec: dict[str, Any]) -> str:
 
 <script>
 const C4_INITIAL = {c4_payload};
+const SERVE_MODE = {serve_flag};
+const SUBMIT_TOKEN = {token_json};
 const KIND_STYLE = {{
   person:    {{ fill: "#1e3a8a", stroke: "#1e3a8a", text: "#ffffff", sub: "#bfdbfe", tag: "PERSON" }},
   system:    {{ fill: "#1d4ed8", stroke: "#1d4ed8", text: "#ffffff", sub: "#dbeafe", tag: "SYSTEM" }},
@@ -829,40 +869,112 @@ function showToast(msg) {{
   setTimeout(() => {{ if (el.textContent === msg) el.textContent = ""; }}, 3000);
 }}
 
-function copyAnswers() {{
+function collectReview(decision) {{
+  const needs = [];
+  document.querySelectorAll("input[data-need]").forEach(cb => {{
+    needs.push({{ label: cb.dataset.label, checked: cb.checked }});
+  }});
+  const answers = [];
+  document.querySelectorAll(".q-card").forEach(card => {{
+    const qid = card.dataset.qid;
+    const qtext = card.dataset.qtext;
+    const selectedEl = card.querySelector(`input[name="q_${{qid}}"]:checked`);
+    const selected = selectedEl ? selectedEl.value : "";
+    const custom = card.querySelector(`input[data-custom="${{qid}}"]`).value.trim();
+    answers.push({{
+      id: qid,
+      question: qtext,
+      selected: selected,
+      custom: custom,
+      answer: custom || selected || "(unanswered)"
+    }});
+  }});
+  const c4_layout = c4State.nodes.map(n => ({{ id: n.id, x: Math.round(n.x), y: Math.round(n.y) }}));
+  return {{
+    decision: decision,
+    page0: {{
+      goal: document.getElementById("p0-goal").value.trim(),
+      target: document.getElementById("p0-target").value.trim(),
+      constraints: document.getElementById("p0-constraints").value.trim(),
+      domain: document.getElementById("p0-domain").value.trim()
+    }},
+    needs: needs,
+    answers: answers,
+    extra_requirements: document.getElementById("extra-req").value.trim(),
+    c4_layout: c4_layout
+  }};
+}}
+
+function formatReviewMarkdown(payload) {{
   const lines = [
-    "## 2A4 Review & Approval",
+    payload.decision === "revise" ? "## 2A4 Review — Changes Requested" : "## 2A4 Review & Approval",
     "",
     "### Page 0 (Intake)",
-    "- **Goal:** " + document.getElementById("p0-goal").value.trim(),
-    "- **Target / Output:** " + document.getElementById("p0-target").value.trim(),
-    "- **Constraints:** " + document.getElementById("p0-constraints").value.trim(),
-    "- **Domain:** " + document.getElementById("p0-domain").value.trim(),
+    "- **Goal:** " + payload.page0.goal,
+    "- **Target / Output:** " + payload.page0.target,
+    "- **Constraints:** " + payload.page0.constraints,
+    "- **Domain:** " + payload.page0.domain,
     "",
     "### Prerequisites Checked"
   ];
-  document.querySelectorAll("input[data-need]").forEach(cb => {{
-    lines.push(`- [${{cb.checked ? "x" : " "}}] ${{cb.dataset.label}}`);
+  payload.needs.forEach(item => {{
+    lines.push(`- [${{item.checked ? "x" : " "}}] ${{item.label}}`);
   }});
   lines.push("", "### Answers");
-  document.querySelectorAll(".q-card").forEach((card, i) => {{
-    const qid = card.dataset.qid;
-    const qtext = card.dataset.qtext;
-    const selected = card.querySelector(`input[name="q_${{qid}}"]:checked`);
-    const custom = card.querySelector(`input[data-custom="${{qid}}"]`).value.trim();
-    const answer = custom || (selected ? selected.value : "(unanswered)");
-    lines.push(`${{i + 1}}. **${{qtext}}** -> ${{answer}}`);
+  payload.answers.forEach((a, i) => {{
+    lines.push(`${{i + 1}}. **${{a.question}}** -> ${{a.answer}}`);
   }});
-  const extra = document.getElementById("extra-req").value.trim();
-  if (extra) {{
-    lines.push("", "### Extra Requirements", extra);
+  if (payload.extra_requirements) {{
+    lines.push("", "### Extra Requirements", payload.extra_requirements);
   }}
-  lines.push("", "Approved — go ahead and build.");
-  const text = lines.join("\\n");
+  lines.push(
+    "",
+    payload.decision === "revise"
+      ? "Changes requested — update the 2A4 spec and re-open for review."
+      : "Approved — go ahead and build."
+  );
+  return lines.join("\\n");
+}}
+
+function copyAnswers() {{
+  const text = formatReviewMarkdown(collectReview("approve"));
   if (navigator.clipboard && navigator.clipboard.writeText) {{
     navigator.clipboard.writeText(text).then(() => showToast("Copied answers to clipboard!"));
   }} else {{
     prompt("Copy your 2A4 answers:", text);
+  }}
+}}
+
+async function submitReview(decision) {{
+  if (!SERVE_MODE) return copyAnswers();
+  const approveBtn = document.getElementById("btn-approve");
+  const reviseBtn = document.getElementById("btn-revise");
+  if (approveBtn) approveBtn.disabled = true;
+  if (reviseBtn) reviseBtn.disabled = true;
+
+  const payload = collectReview(decision);
+  try {{
+    const res = await fetch("/submit", {{
+      method: "POST",
+      headers: {{
+        "Content-Type": "application/json",
+        "X-2A4-Token": SUBMIT_TOKEN
+      }},
+      body: JSON.stringify(payload)
+    }});
+    if (!res.ok) {{
+      throw new Error("Server returned " + res.status);
+    }}
+    const banner = document.getElementById("submitted-banner");
+    banner.className = "submitted-banner " + decision;
+    banner.textContent = decision === "approve"
+      ? "Approved and sent back to your agent. You can close this tab."
+      : "Changes sent back to your agent. You can close this tab — a revised sheet will open next.";
+    showToast("Sent to agent!");
+  }} catch (err) {{
+    if (approveBtn) approveBtn.disabled = false;
+    if (reviseBtn) reviseBtn.disabled = false;
+    showToast("Could not reach agent (" + err.message + "). Use Copy Answers instead.");
   }}
 }}
 
@@ -873,11 +985,172 @@ renderC4();
 """
 
 
+def format_review_markdown(payload: dict[str, Any], initial_nodes: list[dict[str, Any]] | None = None) -> str:
+    decision = payload.get("decision", "approve")
+    heading = "## 2A4 Review — Changes Requested" if decision == "revise" else "## 2A4 Review — Approved"
+    p0 = payload.get("page0") or {}
+    lines = [
+        heading,
+        "",
+        f"Decision: {'REVISE' if decision == 'revise' else 'APPROVE'}",
+        "",
+        "### Page 0 (Intake)",
+        f"- **Goal:** {p0.get('goal', '')}",
+        f"- **Target / Output:** {p0.get('target', '')}",
+        f"- **Constraints:** {p0.get('constraints', '')}",
+        f"- **Domain:** {p0.get('domain', '')}",
+        "",
+        "### Prerequisites",
+    ]
+    needs = payload.get("needs") or []
+    if needs:
+        for item in needs:
+            mark = "x" if item.get("checked") else " "
+            lines.append(f"- [{mark}] {item.get('label', '')}")
+    else:
+        lines.append("- (none)")
+
+    lines.extend(["", "### Answers"])
+    answers = payload.get("answers") or []
+    if answers:
+        for idx, ans in enumerate(answers, start=1):
+            lines.append(f"{idx}. **{ans.get('question', '')}** -> {ans.get('answer', '(unanswered)')}")
+    else:
+        lines.append("- (none)")
+
+    extra = (payload.get("extra_requirements") or "").strip()
+    if extra:
+        lines.extend(["", "### Extra Requirements", extra])
+
+    layout = payload.get("c4_layout") or []
+    if layout and initial_nodes:
+        initial_pos = {n["id"]: (round(n.get("x", 0)), round(n.get("y", 0))) for n in initial_nodes if "id" in n}
+        moved = [
+            f"{n['id']} ({n.get('x')}, {n.get('y')})"
+            for n in layout
+            if n.get("id") in initial_pos and (n.get("x"), n.get("y")) != initial_pos[n["id"]]
+        ]
+        if moved:
+            lines.extend(["", "### Diagram Layout Updates", "- " + ", ".join(moved)])
+
+    lines.append("")
+    lines.append(
+        "Changes requested — update 2a4-spec.json and re-run --serve."
+        if decision == "revise"
+        else "Approved — go ahead and build."
+    )
+    return "\n".join(lines)
+
+
+def serve_review(
+    spec: dict[str, Any],
+    *,
+    port: int = 0,
+    open_browser: bool = True,
+    on_ready: Any = None,
+) -> dict[str, Any]:
+    """Serve the interactive 2A4 sheet locally and block until the user submits."""
+    token = secrets.token_urlsafe(24)
+    html_bytes = render_html(spec, serve_mode=True, submit_token=token).encode("utf-8")
+    result: dict[str, Any] = {}
+    submitted = threading.Event()
+
+    class ReviewHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            if self.path in ("/", "/index.html"):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(html_bytes)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(html_bytes)
+            elif self.path == "/favicon.ico":
+                self.send_response(204)
+                self.end_headers()
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def do_POST(self) -> None:
+            if self.path != "/submit":
+                self.send_response(404)
+                self.end_headers()
+                return
+
+            supplied = self.headers.get("X-2A4-Token", "")
+            if not hmac.compare_digest(supplied, token):
+                self.send_response(403)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"error":"invalid token"}')
+                return
+
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 1_000_000:
+                    raise ValueError("invalid content length")
+                body = self.rfile.read(length)
+                payload = json.loads(body.decode("utf-8"))
+                if not isinstance(payload, dict) or payload.get("decision") not in ("approve", "revise"):
+                    raise ValueError("decision must be 'approve' or 'revise'")
+            except Exception as exc:
+                err = json.dumps({"error": str(exc)}).encode("utf-8")
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(err)))
+                self.end_headers()
+                self.wfile.write(err)
+                return
+
+            if not submitted.is_set():
+                result.update(payload)
+                submitted.set()
+
+            resp = json.dumps({"ok": True, "decision": payload["decision"]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), ReviewHandler)
+    actual_port = server.server_address[1]
+    url = f"http://127.0.0.1:{actual_port}/"
+
+    if on_ready is not None:
+        on_ready(url, token)
+    else:
+        print(f"Serving 2A4 review sheet at {url}", file=sys.stderr, flush=True)
+        print("Waiting for Approve & Build or Request Changes in browser (Ctrl+C to cancel)...", file=sys.stderr, flush=True)
+
+    if open_browser:
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+
+    try:
+        server.serve_forever(poll_interval=0.2)
+    finally:
+        server.server_close()
+
+    return result
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Render a 2A4 JSON spec into a two-A4 interactive HTML file.")
+    parser = argparse.ArgumentParser(description="Render or serve a 2A4 JSON spec as a two-A4 interactive HTML sheet.")
     parser.add_argument("spec", type=Path, help="Path to 2A4 JSON spec file")
-    parser.add_argument("--out", type=Path, help="Output HTML path (defaults to <spec-stem>.html)")
+    parser.add_argument("--out", type=Path, help="Write standalone HTML to this path (defaults to <spec-stem>.html when not using --serve)")
     parser.add_argument("--check", action="store_true", help="Validate spec JSON only without writing HTML")
+    parser.add_argument("--serve", action="store_true", help="Serve locally, open in browser, wait for review submission, and print feedback to stdout")
+    parser.add_argument("--port", type=int, default=0, help="Localhost port for --serve (default: 0 for an auto-selected free port)")
+    parser.add_argument("--no-open", action="store_true", help="With --serve, print the URL instead of opening the browser")
+    parser.add_argument("--format", choices=("markdown", "json"), default="markdown", help="Output format for --serve submission (default: markdown)")
+    parser.add_argument("--response-out", type=Path, help="With --serve, also write the structured JSON response to this file")
     args = parser.parse_args()
 
     try:
@@ -893,6 +1166,29 @@ def main() -> int:
 
     if args.check:
         print(f"OK: {args.spec} is valid.")
+        return 0
+
+    if args.serve:
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(render_html(data, serve_mode=False), encoding="utf-8")
+            print(f"Wrote static copy to {args.out}", file=sys.stderr, flush=True)
+        try:
+            review = serve_review(data, port=args.port, open_browser=not args.no_open)
+        except KeyboardInterrupt:
+            print("\nCancelled before submission.", file=sys.stderr)
+            return 130
+        if not review:
+            print("No review received.", file=sys.stderr)
+            return 1
+        if args.response_out:
+            args.response_out.parent.mkdir(parents=True, exist_ok=True)
+            args.response_out.write_text(json.dumps(review, indent=2) + "\n", encoding="utf-8")
+        if args.format == "json":
+            print(json.dumps(review, indent=2))
+        else:
+            initial_nodes = assign_c4_positions(data.get("page2", {}).get("c4_nodes", []))
+            print(format_review_markdown(review, initial_nodes=initial_nodes))
         return 0
 
     out_path = args.out or args.spec.with_suffix(".html")
