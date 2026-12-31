@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Render a 2A4 JSON spec into a self-contained two-A4 interactive HTML sheet.
+"""Open Page 0 intake or render/serve a 2A4 JSON spec as a tabbed two-A4 HTML workspace.
 
-Page 1: A4 Portrait (210mm x 297mm) — Page 0 intake, prerequisites, plan & stack,
+Page 0: Interactive Project Brief (Goal, Target/Output/Users/Format, Constraints, Domain)
+Page 1: Plan & Q&A (A4 Portrait print) — prerequisites, system plan, tech stack,
         skills, agent fan-out plan, folder structure, and interactive Q&A.
-Page 2: A4 Landscape (297mm x 210mm) — interactive drag-and-drop C4 architecture
-        diagram, agent fan-out graph, and output preview.
+Page 2: Visuals & Architecture (A4 Landscape print) — interactive drag-and-drop C4
+        diagram with component notes, dynamic agent fan-out graph, and output preview.
 
 Usage:
   python3 render_2a4.py --intake
@@ -22,15 +23,31 @@ import html
 import json
 import secrets
 import sys
+import textwrap
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
+
 
 def esc(value: Any) -> str:
     return html.escape("" if value is None else str(value), quote=True)
+
+
+def load_asset(filename: str) -> str:
+    path = ASSETS_DIR / filename
+    return path.read_text(encoding="utf-8")
+
+
+def safe_inline_js(code: str) -> str:
+    return code.replace("</script", "<\\/script")
+
+
+def safe_inline_css(code: str) -> str:
+    return code.replace("</style", "<\\/style")
 
 
 def validate_spec(spec: dict[str, Any]) -> list[str]:
@@ -74,7 +91,7 @@ def validate_spec(spec: dict[str, Any]) -> list[str]:
 
 
 def assign_c4_positions(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Fill in clean default grid positions for any C4 node missing x/y."""
+    """Fill in spacious grid positions for any C4 node missing x/y."""
     positioned = []
     cols = 3
     for idx, raw in enumerate(nodes):
@@ -82,19 +99,46 @@ def assign_c4_positions(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if "x" not in node or "y" not in node:
             col = idx % cols
             row = idx // cols
-            node["x"] = 40 + col * 230
-            node["y"] = 45 + row * 145
+            node["x"] = 48 + col * 260
+            node["y"] = 48 + row * 165
         positioned.append(node)
     return positioned
 
 
+def _truncate(text: str, limit: int) -> str:
+    clean = " ".join(str(text).split())
+    if len(clean) <= limit:
+        return clean
+    return clean[: max(1, limit - 1)].rstrip() + "…"
+
+
 def render_fanout_svg(agents: dict[str, Any]) -> str:
+    """Render a dynamic-height SVG of Orchestrator -> parallel workers -> Verify & Merge."""
     workers = agents.get("workers") or []
-    mode = agents.get("mode", "Single owner")
+    mode = str(agents.get("mode", "Single owner"))
     count = agents.get("count", len(workers))
 
-    width = 980
-    height = 175
+    display_workers = workers if workers else [{"name": "Single Owner", "slice": "End-to-end scope", "task": ""}]
+    n = len(display_workers)
+
+    width = 1040
+    row_h = 56
+    row_gap = 12
+    pad_y = 20
+    total_rows_h = n * row_h + max(0, n - 1) * row_gap
+    height = max(170, total_rows_h + pad_y * 2)
+
+    orch_x, orch_w, orch_h = 20, 210, 88
+    orch_y = (height - orch_h) / 2
+
+    gate_x, gate_w, gate_h = 815, 205, 88
+    gate_y = (height - gate_h) / 2
+
+    w_x, w_w = 305, 435
+    start_y = (height - total_rows_h) / 2
+
+    mode_lines = textwrap.wrap(mode, width=26)[:2] or ["Single owner"]
+
     parts = [
         f'<svg class="fanout-svg" viewBox="0 0 {width} {height}" role="img" aria-label="Agent fan-out topology">',
         "<defs>"
@@ -104,45 +148,43 @@ def render_fanout_svg(agents: dict[str, Any]) -> str:
         "</defs>",
     ]
 
-    # Orchestrator box (left)
-    orch_x, orch_y, orch_w, orch_h = 16, 48, 175, 78
+    # Orchestrator node (left)
+    mode_tspans = "".join(
+        f'<tspan x="{orch_x + orch_w / 2}" dy="{14 if idx else 0}">{esc(line)}</tspan>'
+        for idx, line in enumerate(mode_lines)
+    )
     parts.append(
-        f'<rect x="{orch_x}" y="{orch_y}" width="{orch_w}" height="{orch_h}" rx="8" fill="#0f172a" stroke="#0f172a"/>'
-        f'<text x="{orch_x + orch_w / 2}" y="{orch_y + 28}" text-anchor="middle" fill="#f8fafc" font-size="11" font-weight="700">Orchestrator</text>'
-        f'<text x="{orch_x + orch_w / 2}" y="{orch_y + 46}" text-anchor="middle" fill="#cbd5e1" font-size="9.5">{esc(mode[:26])}</text>'
-        f'<text x="{orch_x + orch_w / 2}" y="{orch_y + 62}" text-anchor="middle" fill="#94a3b8" font-size="9">{esc(count)} worker(s)</text>'
+        f'<rect x="{orch_x}" y="{orch_y:.1f}" width="{orch_w}" height="{orch_h}" rx="10" fill="#0f172a" stroke="#0f172a"/>'
+        f'<text x="{orch_x + orch_w / 2}" y="{orch_y + 24:.1f}" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="700">Orchestrator</text>'
+        f'<text x="{orch_x + orch_w / 2}" y="{orch_y + 42:.1f}" text-anchor="middle" fill="#cbd5e1" font-size="10">{mode_tspans}</text>'
+        f'<text x="{orch_x + orch_w / 2}" y="{orch_y + 74:.1f}" text-anchor="middle" fill="#94a3b8" font-size="9.5">{esc(count)} worker(s)</text>'
     )
 
-    # Gate box (right)
-    gate_x, gate_y, gate_w, gate_h = 795, 48, 168, 78
+    # Verify & Merge gate (right)
     parts.append(
-        f'<rect x="{gate_x}" y="{gate_y}" width="{gate_w}" height="{gate_h}" rx="8" fill="#ecfdf5" stroke="#10b981" stroke-width="1.5"/>'
-        f'<text x="{gate_x + gate_w / 2}" y="{gate_y + 30}" text-anchor="middle" fill="#065f46" font-size="11" font-weight="700">Verify &amp; Merge</text>'
-        f'<text x="{gate_x + gate_w / 2}" y="{gate_y + 48}" text-anchor="middle" fill="#047857" font-size="9.5">Tests + real-surface check</text>'
-        f'<text x="{gate_x + gate_w / 2}" y="{gate_y + 64}" text-anchor="middle" fill="#047857" font-size="9">Clean context handoff</text>'
+        f'<rect x="{gate_x}" y="{gate_y:.1f}" width="{gate_w}" height="{gate_h}" rx="10" fill="#ecfdf5" stroke="#10b981" stroke-width="1.6"/>'
+        f'<text x="{gate_x + gate_w / 2}" y="{gate_y + 28:.1f}" text-anchor="middle" fill="#065f46" font-size="12" font-weight="700">Verify &amp; Merge</text>'
+        f'<text x="{gate_x + gate_w / 2}" y="{gate_y + 48:.1f}" text-anchor="middle" fill="#047857" font-size="10">Tests + real-surface check</text>'
+        f'<text x="{gate_x + gate_w / 2}" y="{gate_y + 66:.1f}" text-anchor="middle" fill="#047857" font-size="9.5">Clean context handoff</text>'
     )
 
-    # Workers in the middle
-    display_workers = workers[:4] if workers else [{"name": "Single Owner", "slice": "End-to-end scope", "task": ""}]
-    n = len(display_workers)
-    w_x, w_w = 270, 445
-    row_h = min(44, int((height - 20) / max(n, 1)) - 6)
-    total_h = n * row_h + (n - 1) * 8
-    start_y = (height - total_h) / 2
-
-    for i, w in enumerate(display_workers):
-        wy = start_y + i * (row_h + 8)
+    # Worker lanes (center)
+    for idx, w in enumerate(display_workers):
+        wy = start_y + idx * (row_h + row_gap)
         mid_y = wy + row_h / 2
-        w_name = str(w.get("name", f"Worker {i + 1}"))
-        w_slice = str(w.get("slice", ""))
+        w_name = _truncate(str(w.get("name", f"Worker {idx + 1}")), 48)
+        w_slice = _truncate(str(w.get("slice", "")), 58)
+        w_full = f"{w.get('name', '')}: {w.get('slice', '')} — {w.get('task', '')}"
         parts.append(
-            f'<path d="M {orch_x + orch_w} {orch_y + orch_h / 2} C {orch_x + orch_w + 35} {orch_y + orch_h / 2}, {w_x - 35} {mid_y}, {w_x - 4} {mid_y}" '
-            'fill="none" stroke="#64748b" stroke-width="1.4" marker-end="url(#fo-arrow)"/>'
-            f'<path d="M {w_x + w_w} {mid_y} C {w_x + w_w + 35} {mid_y}, {gate_x - 35} {gate_y + gate_h / 2}, {gate_x - 4} {gate_y + gate_h / 2}" '
-            'fill="none" stroke="#64748b" stroke-width="1.4" marker-end="url(#fo-arrow)"/>'
-            f'<rect x="{w_x}" y="{wy}" width="{w_w}" height="{row_h}" rx="6" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.2"/>'
-            f'<text x="{w_x + 12}" y="{wy + 16}" fill="#1e3a8a" font-size="10.5" font-weight="700">{esc(w_name)}</text>'
-            f'<text x="{w_x + 12}" y="{wy + 31}" fill="#334155" font-size="9.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">{esc(w_slice[:68])}</text>'
+            f'<path d="M {orch_x + orch_w} {orch_y + orch_h / 2:.1f} C {orch_x + orch_w + 38} {orch_y + orch_h / 2:.1f}, {w_x - 38} {mid_y:.1f}, {w_x - 5} {mid_y:.1f}" '
+            'fill="none" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#fo-arrow)"/>'
+            f'<path d="M {w_x + w_w} {mid_y:.1f} C {w_x + w_w + 38} {mid_y:.1f}, {gate_x - 38} {gate_y + gate_h / 2:.1f}, {gate_x - 5} {gate_y + gate_h / 2:.1f}" '
+            'fill="none" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#fo-arrow)"/>'
+            f'<g><title>{esc(w_full)}</title>'
+            f'<rect x="{w_x}" y="{wy:.1f}" width="{w_w}" height="{row_h}" rx="8" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.3"/>'
+            f'<text x="{w_x + 14}" y="{wy + 22:.1f}" fill="#1e3a8a" font-size="11.5" font-weight="700">{esc(w_name)}</text>'
+            f'<text x="{w_x + 14}" y="{wy + 41:.1f}" fill="#334155" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">{esc(w_slice)}</text>'
+            "</g>"
         )
 
     parts.append("</svg>")
@@ -153,15 +195,16 @@ def render_html(spec: dict[str, Any], *, serve_mode: bool = False, submit_token:
     title = spec.get("title", "2A4 Spec Sheet")
     subtitle = spec.get("subtitle", "Two-A4 Spec Sheet")
     date = spec.get("date", "")
-    status = spec.get("status", "Draft")
+    status = spec.get("status", "Draft for review")
 
     p0 = spec["page0"]
     p1 = spec["page1"]
     p2 = spec["page2"]
 
     # Page 1: Needs from you
+    needs_list = p1.get("needs_from_you", [])
     needs_rows = []
-    for idx, need in enumerate(p1.get("needs_from_you", [])):
+    for idx, need in enumerate(needs_list):
         if isinstance(need, str):
             item, why, req = need, "", True
         else:
@@ -169,46 +212,55 @@ def render_html(spec: dict[str, Any], *, serve_mode: bool = False, submit_token:
             why = need.get("why", "")
             req = need.get("required", True)
         badge = '<span class="pill pill-req">Required</span>' if req else '<span class="pill pill-opt">Optional</span>'
-        why_html = f' <span class="muted">— {esc(why)}</span>' if why else ""
+        why_html = f'<div class="check-why">{esc(why)}</div>' if why else ""
         needs_rows.append(
             f'<label class="check-row">'
             f'<input type="checkbox" data-need="{idx}" data-label="{esc(item)}">'
-            f'<span><strong>{esc(item)}</strong> {badge}{why_html}</span>'
-            f"</label>"
+            f'<div class="check-body">'
+            f'<div class="check-main"><strong>{esc(item)}</strong> {badge}</div>'
+            f'{why_html}'
+            f"</div></label>"
         )
 
-    # Page 1: Tech stack
+    # Page 1: Tech stack (full-width table, never nowrap!)
     stack_rows = []
     for item in p1.get("tech_stack", []):
         stack_rows.append(
-            f"<tr><td class=\"nowrap\"><strong>{esc(item.get('name', ''))}</strong></td>"
-            f"<td>{esc(item.get('why', ''))}</td></tr>"
+            f'<tr><td><span class="tech-name">{esc(item.get("name", ""))}</span></td>'
+            f'<td>{esc(item.get("why", ""))}</td></tr>'
         )
 
-    # Page 1: Skills
+    # Page 1: Skills (full-width table, clean skill badges)
     skill_rows = []
     for item in p1.get("skills", []):
         skill_rows.append(
-            f"<tr><td class=\"nowrap\"><code>{esc(item.get('name', ''))}</code></td>"
-            f"<td>{esc(item.get('why', ''))}</td></tr>"
+            f'<tr><td><span class="skill-badge">{esc(item.get("name", ""))}</span></td>'
+            f'<td>{esc(item.get("why", ""))}</td></tr>'
         )
 
-    # Page 1: Agents
+    # Page 1: Agent Fan-Out Plan (responsive worker cards)
     agents = p1.get("agents", {})
-    worker_rows = []
-    for w in agents.get("workers", []):
-        worker_rows.append(
-            f"<li><strong>{esc(w.get('name', ''))}</strong> "
-            f"<code>{esc(w.get('slice', ''))}</code> — {esc(w.get('task', ''))}</li>"
+    worker_cards = []
+    for idx, w in enumerate(agents.get("workers", []), start=1):
+        slice_text = w.get("slice", "")
+        slice_html = f'<div class="worker-slice">{esc(slice_text)}</div>' if slice_text else ""
+        worker_cards.append(
+            f'<div class="worker-card">'
+            f'<div class="worker-head"><span class="worker-num">W{idx}</span>'
+            f'<span class="worker-name">{esc(w.get("name", f"Worker {idx}"))}</span></div>'
+            f'{slice_html}'
+            f'<div class="worker-task">{esc(w.get("task", ""))}</div>'
+            f"</div>"
         )
 
-    # Page 1: Folder structure
+    # Page 1: Folder structure (full-width dark code card)
     folder_raw = p1.get("folder_structure", [])
     folder_text = "\n".join(folder_raw) if isinstance(folder_raw, list) else str(folder_raw)
 
     # Page 1: Questions
+    questions_list = p1.get("questions", [])
     question_blocks = []
-    for idx, q in enumerate(p1.get("questions", []), start=1):
+    for idx, q in enumerate(questions_list, start=1):
         qid = q.get("id", f"q{idx}")
         qtext = q.get("question", "")
         options = q.get("options", [])
@@ -218,7 +270,7 @@ def render_html(spec: dict[str, Any], *, serve_mode: bool = False, submit_token:
         for opt in options:
             checked = " checked" if opt == recommended else ""
             opt_html.append(
-                f'<label class="opt-pill">'
+                f'<label class="opt-card">'
                 f'<input type="radio" name="q_{esc(qid)}" value="{esc(opt)}"{checked}>'
                 f'<span>{esc(opt)}</span>'
                 f"</label>"
@@ -226,42 +278,56 @@ def render_html(spec: dict[str, Any], *, serve_mode: bool = False, submit_token:
         qwhy_html = f'<div class="q-why">{esc(qwhy)}</div>' if qwhy else ""
         question_blocks.append(
             f'<div class="q-card" data-qid="{esc(qid)}" data-qtext="{esc(qtext)}">'
-            f'<div class="q-title"><span class="q-num">Q{idx}</span> {esc(qtext)}</div>'
+            f'<div class="q-head"><span class="q-num">Q{idx}</span><span class="q-title">{esc(qtext)}</span></div>'
             f'{qwhy_html}'
-            f'<div class="opt-row">{"".join(opt_html)}</div>'
-            f'<input class="q-custom" type="text" placeholder="Or type your answer / override..." data-custom="{esc(qid)}">'
+            f'<div class="opt-list">{"".join(opt_html)}</div>'
+            f'<input class="q-custom" type="text" placeholder="Or type a custom answer / override..." data-custom="{esc(qid)}">'
             f"</div>"
         )
 
-    # Page 2: C4 interactive data
+    # Page 2: C4 interactive data & Output preview
     c4_nodes = assign_c4_positions(p2.get("c4_nodes", []))
     c4_edges = p2.get("c4_edges", [])
-    c4_payload = json.dumps({"nodes": c4_nodes, "edges": c4_edges}).replace("</", "<\\/")
+    config_json = json.dumps(
+        {
+            "c4Initial": {"nodes": c4_nodes, "edges": c4_edges},
+            "serveMode": serve_mode,
+            "submitToken": submit_token,
+        }
+    ).replace("</", "<\\/")
 
-    # Page 2: Output preview
     preview = p2.get("output_preview", {})
     preview_title = preview.get("title", "Output preview")
     preview_lines = preview.get("lines", [])
     preview_text = "\n".join(preview_lines) if isinstance(preview_lines, list) else str(preview_lines)
-
     fanout_svg = render_fanout_svg(agents)
-    serve_flag = "true" if serve_mode else "false"
-    token_json = json.dumps(submit_token).replace("</", "<\\/")
+
+    styles_css = safe_inline_css(load_asset("styles.css"))
+    spec_js = safe_inline_js(load_asset("spec.js"))
 
     if serve_mode:
-        toolbar_buttons = (
-            '<button class="btn btn-approve" id="btn-approve" onclick="submitReview(\'approve\')">Approve &amp; Build</button>'
-            '<button class="btn btn-revise" id="btn-revise" onclick="submitReview(\'revise\')">Request Changes</button>'
-            '<button class="btn" onclick="copyAnswers()">Copy Answers</button>'
-            '<button class="btn" onclick="resetLayout()">Reset Diagram</button>'
-            '<button class="btn" onclick="window.print()">Print / Save 2×A4 PDF</button>'
+        topbar_actions = (
+            '<button type="button" class="btn btn-approve" id="btn-approve">Approve &amp; Build</button>'
+            '<button type="button" class="btn btn-revise" id="btn-revise">Request Changes</button>'
+            '<button type="button" class="btn btn-ghost js-copy-answers">Copy</button>'
+            '<button type="button" class="btn btn-ghost" onclick="window.print()">Print 2×A4</button>'
+        )
+        bottom_final_action = (
+            '<button type="button" class="btn btn-approve" id="btn-approve-bottom">Approve &amp; Build &rarr;</button>'
         )
     else:
-        toolbar_buttons = (
-            '<button class="btn btn-primary" onclick="copyAnswers()">Copy Answers for Agent</button>'
-            '<button class="btn" onclick="resetLayout()">Reset Diagram</button>'
-            '<button class="btn" onclick="window.print()">Print / Save 2×A4 PDF</button>'
+        topbar_actions = (
+            '<button type="button" class="btn btn-primary js-copy-answers">Copy Answers for Agent</button>'
+            '<button type="button" class="btn btn-ghost" onclick="window.print()">Print / Save 2×A4 PDF</button>'
         )
+        bottom_final_action = (
+            '<button type="button" class="btn btn-primary js-copy-answers">Copy Answers for Agent</button>'
+        )
+
+    date_html = f" · {esc(date)}" if date else ""
+    needs_total = len(needs_list)
+    q_total = len(questions_list)
+    node_total = len(c4_nodes)
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -270,721 +336,468 @@ def render_html(spec: dict[str, Any], *, serve_mode: bool = False, submit_token:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(title)} — 2A4 Spec Sheet</title>
 <style>
-  :root {{
-    --ink: #0f172a;
-    --muted: #475569;
-    --border: #cbd5e1;
-    --soft: #f8fafc;
-    --accent: #1d4ed8;
-    --accent-soft: #eff6ff;
-    --good: #047857;
-    --warn: #b45309;
-  }}
-  * {{ box-sizing: border-box; }}
-  body {{
-    margin: 0;
-    padding: 24px 16px 64px;
-    background: #e2e8f0;
-    color: var(--ink);
-    font: 11.5px/1.42 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  }}
-  .toolbar {{
-    position: sticky;
-    top: 10px;
-    z-index: 20;
-    max-width: 297mm;
-    margin: 0 auto 16px;
-    padding: 8px 14px;
-    background: #0f172a;
-    color: #f8fafc;
-    border-radius: 10px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.2);
-  }}
-  .toolbar-title {{ font-weight: 700; font-size: 13px; }}
-  .toolbar-actions {{ display: flex; gap: 8px; flex-wrap: wrap; }}
-  .btn {{
-    border: 1px solid #475569;
-    background: #1e293b;
-    color: #f8fafc;
-    padding: 6px 11px;
-    border-radius: 6px;
-    font-size: 11.5px;
-    font-weight: 600;
-    cursor: pointer;
-  }}
-  .btn:hover {{ background: #334155; }}
-  .btn:disabled {{ opacity: 0.55; cursor: not-allowed; }}
-  .btn-primary {{ background: #2563eb; border-color: #3b82f6; }}
-  .btn-primary:hover {{ background: #1d4ed8; }}
-  .btn-approve {{ background: #059669; border-color: #10b981; }}
-  .btn-approve:hover {{ background: #047857; }}
-  .btn-revise {{ background: #d97706; border-color: #f59e0b; }}
-  .btn-revise:hover {{ background: #b45309; }}
-  .toast {{ font-size: 11px; color: #86efac; margin-left: 6px; }}
-  .submitted-banner {{
-    display: none;
-    max-width: 297mm;
-    margin: 0 auto 14px;
-    padding: 10px 14px;
-    border-radius: 8px;
-    font-size: 12.5px;
-    font-weight: 600;
-  }}
-  .submitted-banner.approve {{ display: block; background: #ecfdf5; color: #065f46; border: 1px solid #10b981; }}
-  .submitted-banner.revise {{ display: block; background: #fffbeb; color: #92400e; border: 1px solid #f59e0b; }}
-
-  .sheet {{
-    background: #ffffff;
-    margin: 0 auto 24px;
-    padding: 11mm 12mm;
-    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.14);
-    border-radius: 4px;
-    position: relative;
-  }}
-  .sheet-portrait {{
-    width: 210mm;
-    min-height: 297mm;
-    page: portrait-page;
-  }}
-  .sheet-landscape {{
-    width: 297mm;
-    min-height: 210mm;
-    page: landscape-page;
-    break-before: page;
-  }}
-
-  .sheet-header {{
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    border-bottom: 2px solid var(--ink);
-    padding-bottom: 7px;
-    margin-bottom: 9px;
-  }}
-  .sheet-header h1 {{ margin: 0; font-size: 18px; letter-spacing: -0.02em; }}
-  .sheet-header .sub {{ color: var(--muted); font-size: 11px; margin-top: 2px; }}
-  .meta-right {{ text-align: right; font-size: 10.5px; color: var(--muted); }}
-  .badge {{
-    display: inline-block;
-    padding: 2px 8px;
-    border-radius: 999px;
-    background: var(--accent-soft);
-    color: var(--accent);
-    font-weight: 700;
-    font-size: 10px;
-    margin-bottom: 3px;
-  }}
-
-  .section {{ margin-bottom: 9px; }}
-  .section-title {{
-    font-size: 10.5px;
-    font-weight: 800;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-    color: var(--accent);
-    border-bottom: 1px solid var(--border);
-    padding-bottom: 2px;
-    margin: 0 0 6px;
-  }}
-
-  .p0-grid {{
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 6px;
-    background: var(--soft);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 7px 9px;
-  }}
-  .p0-field label {{
-    display: block;
-    font-size: 9.5px;
-    font-weight: 700;
-    text-transform: uppercase;
-    color: var(--muted);
-    margin-bottom: 2px;
-  }}
-  .p0-field textarea {{
-    width: 100%;
-    border: 1px solid #e2e8f0;
-    border-radius: 4px;
-    padding: 4px 6px;
-    font: inherit;
-    font-size: 10.8px;
-    resize: vertical;
-    min-height: 32px;
-    background: #ffffff;
-    color: var(--ink);
-  }}
-
-  .two-col {{ display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 10px; }}
-  .two-col-eq {{ display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }}
-
-  .check-row {{
-    display: flex;
-    gap: 6px;
-    align-items: flex-start;
-    margin-bottom: 4px;
-    cursor: pointer;
-  }}
-  .check-row input {{ margin-top: 2px; }}
-  .pill {{
-    display: inline-block;
-    font-size: 9px;
-    font-weight: 700;
-    padding: 0 5px;
-    border-radius: 4px;
-    vertical-align: middle;
-  }}
-  .pill-req {{ background: #fef3c7; color: var(--warn); }}
-  .pill-opt {{ background: #f1f5f9; color: var(--muted); }}
-  .muted {{ color: var(--muted); }}
-
-  table {{ width: 100%; border-collapse: collapse; font-size: 10.8px; }}
-  th, td {{
-    text-align: left;
-    padding: 3.5px 5px;
-    border-bottom: 1px solid #e2e8f0;
-    vertical-align: top;
-  }}
-  th {{ font-size: 9.5px; text-transform: uppercase; color: var(--muted); }}
-  .nowrap {{ white-space: nowrap; }}
-  code {{
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 10px;
-    background: #f1f5f9;
-    padding: 1px 4px;
-    border-radius: 3px;
-  }}
-
-  .plan-box {{
-    background: var(--soft);
-    border-left: 3px solid var(--accent);
-    padding: 6px 8px;
-    margin-bottom: 6px;
-    font-size: 11px;
-  }}
-  .worker-list {{ margin: 4px 0 0; padding-left: 16px; }}
-  .worker-list li {{ margin-bottom: 3px; font-size: 10.6px; }}
-
-  pre.tree {{
-    margin: 0;
-    padding: 7px 9px;
-    background: #0f172a;
-    color: #e2e8f0;
-    border-radius: 6px;
-    font: 10px/1.38 ui-monospace, SFMono-Regular, Menlo, monospace;
-    overflow-x: auto;
-  }}
-
-  .q-card {{
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 6px 8px;
-    margin-bottom: 6px;
-    background: #ffffff;
-  }}
-  .q-title {{ font-weight: 700; font-size: 11px; margin-bottom: 2px; }}
-  .q-num {{
-    display: inline-block;
-    background: var(--accent);
-    color: #fff;
-    border-radius: 4px;
-    padding: 0 5px;
-    font-size: 9.5px;
-    margin-right: 4px;
-  }}
-  .q-why {{ font-size: 10px; color: var(--muted); margin-bottom: 5px; }}
-  .opt-row {{ display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 5px; }}
-  .opt-pill {{
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 3px 7px;
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    font-size: 10.3px;
-    background: var(--soft);
-    cursor: pointer;
-  }}
-  .q-custom, .extra-box {{
-    width: 100%;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    padding: 4px 7px;
-    font: inherit;
-    font-size: 10.5px;
-  }}
-  .extra-box {{ min-height: 44px; resize: vertical; }}
-
-  /* Page 2 Landscape visuals */
-  .p2-grid {{
-    display: grid;
-    grid-template-columns: 1.55fr 0.95fr;
-    gap: 10px;
-    margin-bottom: 9px;
-  }}
-  .canvas-wrap {{
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: radial-gradient(#e2e8f0 1px, transparent 1px) 0 0 / 16px 16px, #ffffff;
-    overflow: hidden;
-    position: relative;
-  }}
-  .canvas-bar {{
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 5px 9px;
-    background: var(--soft);
-    border-bottom: 1px solid var(--border);
-    font-size: 10.5px;
-    font-weight: 700;
-  }}
-  .canvas-hint {{ font-weight: 400; color: var(--muted); font-size: 10px; }}
-  #c4-svg {{ width: 100%; height: 340px; display: block; user-select: none; }}
-  .c4-node {{ cursor: grab; }}
-  .c4-node:active {{ cursor: grabbing; }}
-  .c4-detail {{
-    padding: 6px 9px;
-    border-top: 1px solid var(--border);
-    background: var(--soft);
-    font-size: 10.5px;
-    min-height: 30px;
-  }}
-  .preview-box {{
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: #0f172a;
-    color: #e2e8f0;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }}
-  .preview-bar {{
-    padding: 6px 10px;
-    background: #1e293b;
-    color: #cbd5e1;
-    font-size: 10.5px;
-    font-weight: 700;
-    border-bottom: 1px solid #334155;
-  }}
-  .preview-box pre {{
-    margin: 0;
-    padding: 10px;
-    font: 10.2px/1.48 ui-monospace, SFMono-Regular, Menlo, monospace;
-    white-space: pre-wrap;
-    flex: 1;
-  }}
-  .fanout-card {{
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 6px 10px;
-    background: #ffffff;
-  }}
-  .fanout-svg {{ width: 100%; height: auto; display: block; }}
-
-  .legend {{ display: flex; gap: 10px; flex-wrap: wrap; font-size: 9.8px; color: var(--muted); }}
-  .dot {{ display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }}
-
-  @page portrait-page {{ size: A4 portrait; margin: 0; }}
-  @page landscape-page {{ size: A4 landscape; margin: 0; }}
-  @media print {{
-    body {{ background: #ffffff; padding: 0; }}
-    .toolbar, .submitted-banner {{ display: none !important; }}
-    .sheet {{ margin: 0; box-shadow: none; border-radius: 0; }}
-    .btn-mini {{ display: none !important; }}
-  }}
+{styles_css}
 </style>
 </head>
 <body>
 
-<div class="toolbar">
-  <div>
-    <span class="toolbar-title">2A4 Spec Sheet — {esc(title)}</span>
-    <span id="toast" class="toast"></span>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span class="brand-mark">2A4</span>
+      <span class="brand-title">{esc(title)}</span>
+      <span class="status-pill">{esc(status)}</span>
+      <span id="toast" class="toast" role="status" aria-live="polite"></span>
+    </div>
+
+    <nav class="tab-bar" role="tablist" aria-label="2A4 Pages">
+      <button type="button" class="tab-btn" role="tab" data-tab="page0">Page 0 · Brief</button>
+      <button type="button" class="tab-btn active" role="tab" data-tab="page1">
+        Page 1 · Plan &amp; Q&amp;A <span class="tab-badge" id="badge-questions">{q_total}/{q_total}</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" data-tab="page2">
+        Page 2 · Visuals <span class="tab-badge" id="badge-nodes">{node_total}</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" data-tab="all" title="Show all pages stacked">All</button>
+    </nav>
+
+    <div class="topbar-actions">
+      {topbar_actions}
+    </div>
   </div>
-  <div class="toolbar-actions">
-    {toolbar_buttons}
-  </div>
-</div>
+</header>
+
 <div id="submitted-banner" class="submitted-banner" role="status" aria-live="polite"></div>
 
-<!-- PAGE 1: VERTICAL A4 (PORTRAIT) -->
-<section class="sheet sheet-portrait" aria-label="Page 1: Plan and Q&A">
-  <header class="sheet-header">
-    <div>
-      <h1>{esc(title)}</h1>
-      <div class="sub">{esc(subtitle)}</div>
-    </div>
-    <div class="meta-right">
-      <div class="badge">{esc(status)}</div><br>
-      Page 1 of 2 (A4 Portrait) {f"· {esc(date)}" if date else ""}
-    </div>
-  </header>
+<main class="workspace">
 
-  <div class="section">
-    <h2 class="section-title">Page 0 — Intake Brief (editable)</h2>
-    <div class="p0-grid">
-      <div class="p0-field">
-        <label for="p0-goal">Main Prompt / Goal</label>
-        <textarea id="p0-goal">{esc(p0.get("goal", ""))}</textarea>
+  <!-- TAB 0: PAGE 0 BRIEF -->
+  <section class="tab-panel sheet-narrow" data-panel="page0" aria-label="Page 0: Project Brief">
+    <div class="page-hero">
+      <div>
+        <h1>Page 0 — Project Brief</h1>
+        <div class="page-sub">Edit any intake assumption below before approving. Changes are sent straight back to your agent.</div>
       </div>
-      <div class="p0-field">
-        <label for="p0-target">Target, Output, Users, Format</label>
-        <textarea id="p0-target">{esc(p0.get("target", ""))}</textarea>
+      <div class="page-meta">Intake Brief{date_html}</div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">Intake Fields (Editable)</h2>
+        <span class="card-counter">4 fields</span>
       </div>
-      <div class="p0-field">
-        <label for="p0-constraints">Constraints</label>
-        <textarea id="p0-constraints">{esc(p0.get("constraints", ""))}</textarea>
-      </div>
-      <div class="p0-field">
-        <label for="p0-domain">Your Domain &amp; Skills</label>
-        <textarea id="p0-domain">{esc(p0.get("domain", ""))}</textarea>
-      </div>
-    </div>
-  </div>
-
-  <div class="section">
-    <h2 class="section-title">What I Need From You</h2>
-    {"".join(needs_rows) or '<div class="muted">No prerequisites needed before build.</div>'}
-  </div>
-
-  <div class="section">
-    <h2 class="section-title">Brief System Plan &amp; Tech Stack</h2>
-    <div class="plan-box">{esc(p1.get("plan_summary", ""))}</div>
-    <div class="two-col-eq">
-      <table>
-        <thead><tr><th>Tech Stack</th><th>Why (one line)</th></tr></thead>
-        <tbody>{"".join(stack_rows)}</tbody>
-      </table>
-      <table>
-        <thead><tr><th>Skills to Use</th><th>Why (one line)</th></tr></thead>
-        <tbody>{"".join(skill_rows)}</tbody>
-      </table>
-    </div>
-  </div>
-
-  <div class="section two-col">
-    <div>
-      <h2 class="section-title">Agent Fan-Out Plan ({esc(agents.get("count", 0))} workers)</h2>
-      <div><strong>Mode:</strong> {esc(agents.get("mode", ""))}</div>
-      <div class="muted" style="margin-top:2px">{esc(agents.get("why", ""))}</div>
-      <ul class="worker-list">{"".join(worker_rows)}</ul>
-    </div>
-    <div>
-      <h2 class="section-title">Folder Structure</h2>
-      <pre class="tree">{esc(folder_text)}</pre>
-    </div>
-  </div>
-
-  <div class="section">
-    <h2 class="section-title">Questions &amp; Extra Requirements</h2>
-    {"".join(question_blocks)}
-    <label for="extra-req" style="display:block;font-weight:700;font-size:10.5px;margin:5px 0 3px;">Extra requirements or adjustments</label>
-    <textarea id="extra-req" class="extra-box" placeholder="Add any extra requirements, scope changes, or constraints before saying go..."></textarea>
-  </div>
-</section>
-
-<!-- PAGE 2: HORIZONTAL A4 (LANDSCAPE) -->
-<section class="sheet sheet-landscape" aria-label="Page 2: Architecture Visuals">
-  <header class="sheet-header">
-    <div>
-      <h1>{esc(title)} — Architecture &amp; Output Visuals</h1>
-      <div class="sub">{esc(p2.get("c4_title", "C4 Architecture, Fan-Out Topology, and Output Preview"))}</div>
-    </div>
-    <div class="meta-right">
-      <div class="badge">Visual Spec</div><br>
-      Page 2 of 2 (A4 Landscape) {f"· {esc(date)}" if date else ""}
-    </div>
-  </header>
-
-  <div class="p2-grid">
-    <div class="canvas-wrap">
-      <div class="canvas-bar">
-        <span>C4 System &amp; Container Diagram</span>
-        <span class="canvas-hint">Drag nodes to rearrange · Click a node for details</span>
-      </div>
-      <svg id="c4-svg" viewBox="0 0 700 340" role="img" aria-label="Interactive C4 diagram"></svg>
-      <div class="c4-detail" id="c4-detail">
-        <div class="legend">
-          <span><i class="dot" style="background:#1e3a8a"></i>Person</span>
-          <span><i class="dot" style="background:#2563eb"></i>Container / Service</span>
-          <span><i class="dot" style="background:#0f766e"></i>Database</span>
-          <span><i class="dot" style="background:#64748b"></i>External System</span>
-          <span><i class="dot" style="background:#7c3aed"></i>Component</span>
+      <div class="p0-grid">
+        <div class="p0-field">
+          <label for="p0-goal">Main Prompt / Goal</label>
+          <textarea id="p0-goal" rows="4">{esc(p0.get("goal", ""))}</textarea>
+        </div>
+        <div class="p0-field">
+          <label for="p0-target">Target, Output, Users &amp; Format</label>
+          <textarea id="p0-target" rows="4">{esc(p0.get("target", ""))}</textarea>
+        </div>
+        <div class="p0-field">
+          <label for="p0-constraints">Constraints &amp; Non-Goals</label>
+          <textarea id="p0-constraints" rows="4">{esc(p0.get("constraints", ""))}</textarea>
+        </div>
+        <div class="p0-field">
+          <label for="p0-domain">Your Domain &amp; Skills</label>
+          <textarea id="p0-domain" rows="4">{esc(p0.get("domain", ""))}</textarea>
         </div>
       </div>
     </div>
 
-    <div class="preview-box">
-      <div class="preview-bar">{esc(preview_title)}</div>
-      <pre>{esc(preview_text)}</pre>
+    <div class="tab-nav">
+      <span class="muted">Shortcuts: press <strong>1</strong>, <strong>2</strong>, <strong>3</strong> to switch tabs</span>
+      <button type="button" class="btn btn-primary" data-goto-tab="page1">Next: Page 1 · Plan &amp; Q&amp;A &rarr;</button>
     </div>
-  </div>
+  </section>
 
-  <div class="fanout-card">
-    <h2 class="section-title" style="margin-bottom:4px">Agent Fan-Out Topology (Context-Window Isolation)</h2>
-    {fanout_svg}
-  </div>
-</section>
+  <!-- TAB 1: PAGE 1 PLAN & Q&A (A4 PORTRAIT PRINT) -->
+  <section class="tab-panel active sheet-narrow" data-panel="page1" aria-label="Page 1: Plan and Q&A">
+    <div class="page-hero">
+      <div>
+        <h1>{esc(title)}</h1>
+        <div class="page-sub">{esc(subtitle)}</div>
+      </div>
+      <div class="page-meta">Page 1 of 2 · A4 Portrait{date_html}</div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">What I Need From You</h2>
+        <span class="card-counter" id="badge-needs">0/{needs_total} ready</span>
+      </div>
+      <div class="checklist">
+        {"".join(needs_rows) or '<div class="muted">No prerequisites needed before build.</div>'}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">Brief System Plan</h2>
+      </div>
+      <div class="plan-callout">{esc(p1.get("plan_summary", ""))}</div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">Tech Stack</h2>
+        <span class="card-counter">{len(p1.get("tech_stack", []))} choices</span>
+      </div>
+      <table class="spec-table">
+        <colgroup><col class="col-name"><col class="col-why"></colgroup>
+        <thead><tr><th>Technology</th><th>Why (one line)</th></tr></thead>
+        <tbody>{"".join(stack_rows)}</tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">Skills to Use</h2>
+        <span class="card-counter">{len(p1.get("skills", []))} skills</span>
+      </div>
+      <table class="spec-table">
+        <colgroup><col class="col-skill"><col class="col-why"></colgroup>
+        <thead><tr><th>Skill</th><th>Why (one line)</th></tr></thead>
+        <tbody>{"".join(skill_rows) or '<tr><td colspan="2" class="muted">No extra skills required.</td></tr>'}</tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">Agent Fan-Out Plan</h2>
+        <span class="card-counter">{esc(agents.get("count", 0))} worker(s)</span>
+      </div>
+      <div class="agent-summary">
+        <span class="mode-pill">{esc(agents.get("mode", "Single owner"))}</span>
+        <span class="count-pill">{esc(agents.get("count", 0))} parallel slice(s)</span>
+      </div>
+      <p class="agent-why">{esc(agents.get("why", ""))}</p>
+      <div class="worker-grid">{"".join(worker_cards)}</div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">Folder Structure</h2>
+        <button type="button" class="btn btn-sm code-copy-btn" id="btn-copy-tree">Copy Tree</button>
+      </div>
+      <div class="code-card">
+        <div class="code-bar">
+          <div class="dots"><span></span><span></span><span></span></div>
+          <span>Project layout</span>
+        </div>
+        <pre class="tree" id="folder-tree">{esc(folder_text)}</pre>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">Questions &amp; Extra Requirements</h2>
+        <span class="card-counter">{q_total} decision(s)</span>
+      </div>
+      <div class="q-list">
+        {"".join(question_blocks) or '<div class="muted">No open questions.</div>'}
+      </div>
+      <div class="extra-wrap">
+        <label for="extra-req">Extra requirements or adjustments</label>
+        <textarea id="extra-req" class="extra-box" rows="3" placeholder="Add any extra requirements, scope changes, or constraints before building..."></textarea>
+      </div>
+    </div>
+
+    <div class="tab-nav">
+      <button type="button" class="btn btn-sm" data-goto-tab="page0">&larr; Page 0 · Brief</button>
+      <button type="button" class="btn btn-primary" data-goto-tab="page2">Next: Page 2 · Visuals &rarr;</button>
+    </div>
+  </section>
+
+  <!-- TAB 2: PAGE 2 VISUALS & ARCHITECTURE (A4 LANDSCAPE PRINT) -->
+  <section class="tab-panel sheet-wide" data-panel="page2" aria-label="Page 2: Architecture Visuals">
+    <div class="page-hero">
+      <div>
+        <h1>{esc(title)} — Architecture &amp; Output Visuals</h1>
+        <div class="page-sub">{esc(p2.get("c4_title", "C4 Architecture, Agent Fan-Out Topology, and Output Preview"))}</div>
+      </div>
+      <div class="page-meta">Page 2 of 2 · A4 Landscape{date_html}</div>
+    </div>
+
+    <div class="card c4-card">
+      <div class="c4-toolbar">
+        <div>
+          <h2 class="card-title" style="margin:0">C4 System &amp; Container Diagram</h2>
+          <div class="legend">
+            <span><i class="dot" style="background:#1e3a8a"></i>Person</span>
+            <span><i class="dot" style="background:#1d4ed8"></i>System</span>
+            <span><i class="dot" style="background:#2563eb"></i>Container</span>
+            <span><i class="dot" style="background:#7c3aed"></i>Component</span>
+            <span><i class="dot" style="background:#0f766e"></i>Database</span>
+            <span><i class="dot" style="background:#64748b"></i>External</span>
+          </div>
+        </div>
+        <div class="c4-controls">
+          <button type="button" class="btn btn-sm" id="c4-zoom-out" title="Zoom out">&minus;</button>
+          <span id="c4-zoom-label" class="zoom-label">100%</span>
+          <button type="button" class="btn btn-sm" id="c4-zoom-in" title="Zoom in">+</button>
+          <button type="button" class="btn btn-sm" id="c4-fit">Fit</button>
+          <button type="button" class="btn btn-sm" id="c4-reset">Reset</button>
+        </div>
+      </div>
+
+      <div class="c4-stage">
+        <svg id="c4-svg" viewBox="0 0 900 440" role="img" aria-label="Interactive C4 diagram"></svg>
+      </div>
+
+      <div class="c4-inspector" id="c4-inspector">
+        <div class="inspector-top">
+          <div>
+            <strong id="c4-inspector-title">Click a node to inspect or annotate</strong>
+            <span id="c4-inspector-meta" class="muted"></span>
+          </div>
+          <span class="muted print-hide">Drag any box to rearrange layout</span>
+        </div>
+        <div id="c4-inspector-desc" class="inspector-desc">Select any box in the C4 diagram to view its details or attach a review note for your agent.</div>
+        <div class="c4-note-row">
+          <input id="c4-note-input" type="text" placeholder="Select a node above, then type a note or requested change on it..." disabled>
+          <button type="button" class="btn btn-sm" id="c4-note-save" disabled>Add Note</button>
+        </div>
+        <div id="c4-notes-list" class="notes-list"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">Agent Fan-Out Topology</h2>
+        <span class="card-counter">Context-window isolation</span>
+      </div>
+      <div class="fanout-stage">
+        {fanout_svg}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">{esc(preview_title)}</h2>
+        <span class="card-counter">Output preview</span>
+      </div>
+      <div class="preview-window">
+        <div class="preview-bar">
+          <div class="dots"><span></span><span></span><span></span></div>
+          <span>{esc(preview.get("kind", "preview"))}</span>
+        </div>
+        <pre class="preview-code">{esc(preview_text)}</pre>
+      </div>
+    </div>
+
+    <div class="tab-nav">
+      <button type="button" class="btn btn-sm" data-goto-tab="page1">&larr; Page 1 · Plan &amp; Q&amp;A</button>
+      {bottom_final_action}
+    </div>
+  </section>
+
+</main>
 
 <script>
-const C4_INITIAL = {c4_payload};
-const SERVE_MODE = {serve_flag};
-const SUBMIT_TOKEN = {token_json};
-const KIND_STYLE = {{
-  person:    {{ fill: "#1e3a8a", stroke: "#1e3a8a", text: "#ffffff", sub: "#bfdbfe", tag: "PERSON" }},
-  system:    {{ fill: "#1d4ed8", stroke: "#1d4ed8", text: "#ffffff", sub: "#dbeafe", tag: "SYSTEM" }},
-  container: {{ fill: "#eff6ff", stroke: "#2563eb", text: "#0f172a", sub: "#334155", tag: "CONTAINER" }},
-  component: {{ fill: "#f5f3ff", stroke: "#7c3aed", text: "#0f172a", sub: "#4c1d95", tag: "COMPONENT" }},
-  database:  {{ fill: "#f0fdfa", stroke: "#0f766e", text: "#0f172a", sub: "#115e59", tag: "DATABASE" }},
-  external:  {{ fill: "#f1f5f9", stroke: "#64748b", text: "#0f172a", sub: "#475569", tag: "EXTERNAL" }}
-}};
-const NODE_W = 164;
-const NODE_H = 68;
-
-let c4State = JSON.parse(JSON.stringify(C4_INITIAL));
-
-function svgEl(tag, attrs = {{}}) {{
-  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
-  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
-  return el;
-}}
-
-function renderC4() {{
-  const svg = document.getElementById("c4-svg");
-  svg.innerHTML = "";
-  const defs = svgEl("defs");
-  const marker = svgEl("marker", {{
-    id: "c4-arrow", viewBox: "0 0 10 10", refX: "9", refY: "5",
-    markerWidth: "6", markerHeight: "6", orient: "auto-start-reverse"
-  }});
-  marker.appendChild(svgEl("path", {{ d: "M 0 1 L 10 5 L 0 9 z", fill: "#475569" }}));
-  defs.appendChild(marker);
-  svg.appendChild(defs);
-
-  const edgeLayer = svgEl("g");
-  const nodeLayer = svgEl("g");
-  svg.appendChild(edgeLayer);
-  svg.appendChild(nodeLayer);
-
-  const byId = Object.fromEntries(c4State.nodes.map(n => [n.id, n]));
-
-  for (const edge of c4State.edges) {{
-    const a = byId[edge.from];
-    const b = byId[edge.to];
-    if (!a || !b) continue;
-    const ax = a.x + NODE_W / 2, ay = a.y + NODE_H / 2;
-    const bx = b.x + NODE_W / 2, by = b.y + NODE_H / 2;
-    const dx = bx - ax, dy = by - ay;
-    const dist = Math.hypot(dx, dy) || 1;
-    const sx = ax + (dx / dist) * (NODE_W * 0.48);
-    const sy = ay + (dy / dist) * (NODE_H * 0.48);
-    const ex = bx - (dx / dist) * (NODE_W * 0.52);
-    const ey = by - (dy / dist) * (NODE_H * 0.52);
-
-    edgeLayer.appendChild(svgEl("line", {{
-      x1: sx, y1: sy, x2: ex, y2: ey,
-      stroke: "#475569", "stroke-width": "1.6", "marker-end": "url(#c4-arrow)"
-    }}));
-    if (edge.label) {{
-      const mx = (sx + ex) / 2;
-      const my = (sy + ey) / 2 - 4;
-      const bg = svgEl("rect", {{
-        x: mx - edge.label.length * 3.1 - 4, y: my - 9,
-        width: edge.label.length * 6.2 + 8, height: 13,
-        rx: "3", fill: "#ffffff", opacity: "0.9"
-      }});
-      const txt = svgEl("text", {{
-        x: mx, y: my, "text-anchor": "middle",
-        fill: "#334155", "font-size": "9.5", "font-weight": "600"
-      }});
-      txt.textContent = edge.label;
-      edgeLayer.appendChild(bg);
-      edgeLayer.appendChild(txt);
-    }}
-  }}
-
-  for (const node of c4State.nodes) {{
-    const st = KIND_STYLE[node.kind] || KIND_STYLE.container;
-    const g = svgEl("g", {{ class: "c4-node", transform: `translate(${{node.x}}, ${{node.y}})` }});
-    g.appendChild(svgEl("rect", {{
-      width: NODE_W, height: NODE_H, rx: node.kind === "database" ? "16" : "8",
-      fill: st.fill, stroke: st.stroke, "stroke-width": "1.6"
-    }}));
-    const tag = svgEl("text", {{ x: "10", y: "16", fill: st.sub, "font-size": "8", "font-weight": "800", "letter-spacing": "0.06em" }});
-    tag.textContent = st.tag;
-    const lbl = svgEl("text", {{ x: "10", y: "34", fill: st.text, "font-size": "12", "font-weight": "700" }});
-    lbl.textContent = node.label || node.id;
-    const tech = svgEl("text", {{ x: "10", y: "51", fill: st.sub, "font-size": "9.5" }});
-    tech.textContent = node.tech || "";
-    g.appendChild(tag);
-    g.appendChild(lbl);
-    g.appendChild(tech);
-
-    g.addEventListener("pointerdown", (ev) => {{
-      const detail = document.getElementById("c4-detail");
-      const strong = document.createElement("strong");
-      strong.textContent = node.label || node.id;
-      const info = document.createTextNode(` (${{node.tech || node.kind}}): ${{node.desc || "No description."}}`);
-      detail.replaceChildren(strong, info);
-      const pt = svg.createSVGPoint();
-      const toSvg = (e) => {{
-        pt.x = e.clientX; pt.y = e.clientY;
-        return pt.matrixTransform(svg.getScreenCTM().inverse());
-      }};
-      const start = toSvg(ev);
-      const origX = node.x, origY = node.y;
-      g.setPointerCapture(ev.pointerId);
-      const onMove = (e) => {{
-        const cur = toSvg(e);
-        node.x = Math.max(8, Math.min(700 - NODE_W - 8, origX + (cur.x - start.x)));
-        node.y = Math.max(8, Math.min(340 - NODE_H - 8, origY + (cur.y - start.y)));
-        renderC4();
-      }};
-      const onUp = () => {{
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
-      }};
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
-    }});
-
-    nodeLayer.appendChild(g);
-  }}
-}}
-
-function resetLayout() {{
-  c4State = JSON.parse(JSON.stringify(C4_INITIAL));
-  renderC4();
-  showToast("Diagram layout reset.");
-}}
-
-function showToast(msg) {{
-  const el = document.getElementById("toast");
-  el.textContent = msg;
-  setTimeout(() => {{ if (el.textContent === msg) el.textContent = ""; }}, 3000);
-}}
-
-function collectReview(decision) {{
-  const needs = [];
-  document.querySelectorAll("input[data-need]").forEach(cb => {{
-    needs.push({{ label: cb.dataset.label, checked: cb.checked }});
-  }});
-  const answers = [];
-  document.querySelectorAll(".q-card").forEach(card => {{
-    const qid = card.dataset.qid;
-    const qtext = card.dataset.qtext;
-    const selectedEl = card.querySelector(`input[name="q_${{qid}}"]:checked`);
-    const selected = selectedEl ? selectedEl.value : "";
-    const custom = card.querySelector(`input[data-custom="${{qid}}"]`).value.trim();
-    answers.push({{
-      id: qid,
-      question: qtext,
-      selected: selected,
-      custom: custom,
-      answer: custom || selected || "(unanswered)"
-    }});
-  }});
-  const c4_layout = c4State.nodes.map(n => ({{ id: n.id, x: Math.round(n.x), y: Math.round(n.y) }}));
-  return {{
-    decision: decision,
-    page0: {{
-      goal: document.getElementById("p0-goal").value.trim(),
-      target: document.getElementById("p0-target").value.trim(),
-      constraints: document.getElementById("p0-constraints").value.trim(),
-      domain: document.getElementById("p0-domain").value.trim()
-    }},
-    needs: needs,
-    answers: answers,
-    extra_requirements: document.getElementById("extra-req").value.trim(),
-    c4_layout: c4_layout
-  }};
-}}
-
-function formatReviewMarkdown(payload) {{
-  const lines = [
-    payload.decision === "revise" ? "## 2A4 Review — Changes Requested" : "## 2A4 Review & Approval",
-    "",
-    "### Page 0 (Intake)",
-    "- **Goal:** " + payload.page0.goal,
-    "- **Target / Output:** " + payload.page0.target,
-    "- **Constraints:** " + payload.page0.constraints,
-    "- **Domain:** " + payload.page0.domain,
-    "",
-    "### Prerequisites Checked"
-  ];
-  payload.needs.forEach(item => {{
-    lines.push(`- [${{item.checked ? "x" : " "}}] ${{item.label}}`);
-  }});
-  lines.push("", "### Answers");
-  payload.answers.forEach((a, i) => {{
-    lines.push(`${{i + 1}}. **${{a.question}}** -> ${{a.answer}}`);
-  }});
-  if (payload.extra_requirements) {{
-    lines.push("", "### Extra Requirements", payload.extra_requirements);
-  }}
-  lines.push(
-    "",
-    payload.decision === "revise"
-      ? "Changes requested — update the 2A4 spec and re-open for review."
-      : "Approved — go ahead and build."
-  );
-  return lines.join("\\n");
-}}
-
-function copyAnswers() {{
-  const text = formatReviewMarkdown(collectReview("approve"));
-  if (navigator.clipboard && navigator.clipboard.writeText) {{
-    navigator.clipboard.writeText(text).then(() => showToast("Copied answers to clipboard!"));
-  }} else {{
-    prompt("Copy your 2A4 answers:", text);
-  }}
-}}
-
-async function submitReview(decision) {{
-  if (!SERVE_MODE) return copyAnswers();
-  const approveBtn = document.getElementById("btn-approve");
-  const reviseBtn = document.getElementById("btn-revise");
-  if (approveBtn) approveBtn.disabled = true;
-  if (reviseBtn) reviseBtn.disabled = true;
-
-  const payload = collectReview(decision);
-  try {{
-    const res = await fetch("/submit", {{
-      method: "POST",
-      headers: {{
-        "Content-Type": "application/json",
-        "X-2A4-Token": SUBMIT_TOKEN
-      }},
-      body: JSON.stringify(payload)
-    }});
-    if (!res.ok) {{
-      throw new Error("Server returned " + res.status);
-    }}
-    const banner = document.getElementById("submitted-banner");
-    banner.className = "submitted-banner " + decision;
-    banner.textContent = decision === "approve"
-      ? "Approved and sent back to your agent. You can close this tab."
-      : "Changes sent back to your agent. You can close this tab — a revised sheet will open next.";
-    showToast("Sent to agent!");
-  }} catch (err) {{
-    if (approveBtn) approveBtn.disabled = false;
-    if (reviseBtn) reviseBtn.disabled = false;
-    showToast("Could not reach agent (" + err.message + "). Use Copy Answers instead.");
-  }}
-}}
-
-renderC4();
+window.__2A4_CONFIG__ = {config_json};
+{spec_js}
 </script>
 </body>
 </html>
 """
+
+
+def render_intake_html(
+    prefill: dict[str, str] | None = None,
+    *,
+    serve_mode: bool = False,
+    submit_token: str = "",
+) -> str:
+    """Render the interactive Page 0 intake template/framework for the browser."""
+    pre = prefill or {}
+    config_json = json.dumps({"serveMode": serve_mode, "submitToken": submit_token}).replace("</", "<\\/")
+
+    format_chips = [
+        "Web App",
+        "CLI Tool",
+        "API / Backend",
+        "Bot / Automation",
+        "Data Pipeline",
+        "Dashboard / Report",
+        "Agent Skill / Plugin",
+    ]
+    constraint_chips = [
+        "Low / $0 infra cost",
+        "Local / Offline first",
+        "No external data egress",
+        "Ship MVP fast",
+        "Minimal dependencies",
+        "Use existing repo stack",
+    ]
+    depths = [
+        ("plain", "Plain English (non-technical)"),
+        ("builder", "Builder (comfortable with tools)"),
+        ("engineer", "Engineer (deep technical)"),
+    ]
+
+    format_chip_html = "".join(
+        f'<button type="button" class="chip" data-group="format" data-value="{esc(label)}">{esc(label)}</button>'
+        for label in format_chips
+    )
+    constraint_chip_html = "".join(
+        f'<button type="button" class="chip" data-group="constraint" data-value="{esc(label)}">{esc(label)}</button>'
+        for label in constraint_chips
+    )
+    depth_html = "".join(
+        f'<label class="depth-pill">'
+        f'<input type="radio" name="p0_depth" value="{esc(label)}"{" checked" if key == "builder" else ""}>'
+        f'<span>{esc(label)}</span>'
+        f"</label>"
+        for key, label in depths
+    )
+
+    if serve_mode:
+        toolbar_buttons = (
+            '<button type="button" class="btn btn-approve" id="btn-submit">Generate 2A4 Spec &rarr;</button>'
+            '<button type="button" class="btn btn-ghost" id="btn-example">Load Example</button>'
+            '<button type="button" class="btn btn-ghost" id="btn-clear">Clear</button>'
+            '<button type="button" class="btn btn-ghost" id="btn-copy">Copy Brief</button>'
+        )
+    else:
+        toolbar_buttons = (
+            '<button type="button" class="btn btn-primary" id="btn-copy">Copy Brief for Agent</button>'
+            '<button type="button" class="btn btn-ghost" id="btn-example">Load Example</button>'
+            '<button type="button" class="btn btn-ghost" id="btn-clear">Clear</button>'
+        )
+
+    styles_css = safe_inline_css(load_asset("styles.css"))
+    intake_js = safe_inline_js(load_asset("intake.js"))
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>2A4 — Page 0 Intake Framework</title>
+<style>
+{styles_css}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span class="brand-mark">2A4</span>
+      <span class="brand-title">Page 0 · Intake Framework</span>
+      <span id="toast" class="toast" role="status" aria-live="polite"></span>
+    </div>
+    <div class="topbar-actions">
+      {toolbar_buttons}
+    </div>
+  </div>
+</header>
+
+<div id="submitted-banner" class="submitted-banner" role="status" aria-live="polite"></div>
+
+<main class="workspace">
+  <div class="sheet-narrow">
+    <div class="page-hero">
+      <div>
+        <h1>Page 0 — Project Brief</h1>
+        <div class="page-sub">Fill in what you want to build. Your agent will decide the stack, skills, fan-out plan, and visuals on Page 1 &amp; Page 2.</div>
+      </div>
+      <div class="page-meta">Step 1 of 3</div>
+    </div>
+
+    <div class="steps">
+      <div class="step active">1. Page 0 · Fill Brief</div>
+      <div class="step">2. Page 1 · Plan &amp; Q&amp;A</div>
+      <div class="step">3. Page 2 · Visuals &amp; C4</div>
+      <div class="step">4. Fan-Out Build</div>
+    </div>
+
+    <section class="card" id="card-goal">
+      <div class="card-head">
+        <label class="card-title" for="p0-goal">1. Main Prompt / Goal</label>
+        <span class="req">Required</span>
+      </div>
+      <div class="hint">What are you building, and what problem should it solve? Plain words are fine.</div>
+      <textarea id="p0-goal" rows="4" placeholder="e.g. Parse incoming PDF invoices, check them against purchase orders in Postgres, and post a daily digest of anomalies to Slack.">{esc(pre.get("goal", ""))}</textarea>
+      <div class="error-msg">Please describe your goal before generating the 2A4 spec.</div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <label class="card-title" for="p0-target">2. Target, Output, Users &amp; Format</label>
+        <span class="opt">Pick chips and/or describe</span>
+      </div>
+      <div class="hint">Who will use this, and what does the finished deliverable look like?</div>
+      <div class="chips">{format_chip_html}</div>
+      <textarea id="p0-target" rows="3" placeholder="e.g. Finance ops team of 4; output is a daily Slack summary with approve/flag actions plus a CSV attachment.">{esc(pre.get("target", ""))}</textarea>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <label class="card-title" for="p0-constraints">3. Constraints &amp; Non-Goals</label>
+        <span class="opt">Optional</span>
+      </div>
+      <div class="hint">Budget, timeline, stack or hosting limits, privacy/security rules, or things to leave out.</div>
+      <div class="chips">{constraint_chip_html}</div>
+      <textarea id="p0-constraints" rows="3" placeholder="e.g. Under $50/mo infra, no external LLM training on invoice data, ship MVP in 1 week, reuse existing Postgres.">{esc(pre.get("constraints", ""))}</textarea>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <label class="card-title" for="p0-domain">4. Your Domain &amp; Skills</label>
+        <span class="opt">Calibrates depth &amp; jargon</span>
+      </div>
+      <div class="hint">Your profession, tools or languages you already know, and how technical the plan should be.</div>
+      <div class="depth-row">{depth_html}</div>
+      <textarea id="p0-domain" rows="3" placeholder="e.g. Operations engineer comfortable with Python, SQL, and Docker; prefer low-maintenance code.">{esc(pre.get("domain", ""))}</textarea>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <label class="card-title" for="p0-refs">5. Extra Context or References</label>
+        <span class="opt">Optional</span>
+      </div>
+      <div class="hint">Existing repo/folder notes, links, or tools you want it inspired by.</div>
+      <textarea id="p0-refs" rows="2" placeholder="e.g. Must fit into our existing monorepo under apps/billing; inspired by ...">{esc(pre.get("references", ""))}</textarea>
+    </section>
+
+    <div class="tab-nav">
+      <span class="muted">Tip: press <strong>Ctrl/Cmd + Enter</strong> to submit.</span>
+      <span class="muted">Your agent will draft Page 1 (plan &amp; Q&amp;A) + Page 2 (visuals) before writing code.</span>
+    </div>
+  </div>
+</main>
+
+<script>
+window.__2A4_INTAKE__ = {config_json};
+{intake_js}
+</script>
+</body>
+</html>
+"""
+
+
+def format_intake_markdown(payload: dict[str, Any]) -> str:
+    lines = [
+        "## 2A4 Page 0 — Project Brief",
+        "",
+        f"- **Goal:** {payload.get('goal') or '(not provided)'}",
+        f"- **Target / Output / Users / Format:** {payload.get('target') or '(not provided)'}",
+        f"- **Constraints:** {payload.get('constraints') or '(none specified)'}",
+        f"- **Domain & Skills:** {payload.get('domain') or '(not specified)'}",
+    ]
+    refs = (payload.get("references") or "").strip()
+    if refs:
+        lines.append(f"- **References:** {refs}")
+    lines.extend(
+        [
+            "",
+            "Next: Decide stack, skills, fan-out plan, folder structure, questions, C4 visuals, and output preview -> write 2a4-spec.json -> run --serve.",
+        ]
+    )
+    return "\n".join(lines)
 
 
 def format_review_markdown(payload: dict[str, Any], initial_nodes: list[dict[str, Any]] | None = None) -> str:
@@ -1024,6 +837,13 @@ def format_review_markdown(payload: dict[str, Any], initial_nodes: list[dict[str
     if extra:
         lines.extend(["", "### Extra Requirements", extra])
 
+    node_notes = payload.get("node_notes") or []
+    if node_notes:
+        lines.extend(["", "### Component Notes"])
+        for note in node_notes:
+            label = note.get("label") or note.get("id") or "component"
+            lines.append(f"- **{label}:** {note.get('note', '')}")
+
     layout = payload.get("c4_layout") or []
     if layout and initial_nodes:
         initial_pos = {n["id"]: (round(n.get("x", 0)), round(n.get("y", 0))) for n in initial_nodes if "id" in n}
@@ -1040,529 +860,6 @@ def format_review_markdown(payload: dict[str, Any], initial_nodes: list[dict[str
         "Changes requested — update 2a4-spec.json and re-run --serve."
         if decision == "revise"
         else "Approved — go ahead and build."
-    )
-    return "\n".join(lines)
-
-
-def render_intake_html(
-    prefill: dict[str, str] | None = None,
-    *,
-    serve_mode: bool = False,
-    submit_token: str = "",
-) -> str:
-    """Render the interactive Page 0 intake template/framework for the browser."""
-    pre = prefill or {}
-    serve_flag = "true" if serve_mode else "false"
-    token_json = json.dumps(submit_token).replace("</", "<\\/")
-
-    format_chips = [
-        "Web App",
-        "CLI Tool",
-        "API / Backend",
-        "Bot / Automation",
-        "Data Pipeline",
-        "Dashboard / Report",
-        "Agent Skill / Plugin",
-    ]
-    constraint_chips = [
-        "Low / $0 infra cost",
-        "Local / Offline first",
-        "No external data egress",
-        "Ship MVP fast",
-        "Minimal dependencies",
-        "Use existing repo stack",
-    ]
-    depths = [
-        ("plain", "Plain English (non-technical)"),
-        ("builder", "Builder (comfortable with tools)"),
-        ("engineer", "Engineer (deep technical)"),
-    ]
-
-    format_chip_html = "".join(
-        f'<button type="button" class="chip" data-group="format" data-value="{esc(label)}" onclick="toggleChip(this)">{esc(label)}</button>'
-        for label in format_chips
-    )
-    constraint_chip_html = "".join(
-        f'<button type="button" class="chip" data-group="constraint" data-value="{esc(label)}" onclick="toggleChip(this)">{esc(label)}</button>'
-        for label in constraint_chips
-    )
-    depth_html = "".join(
-        f'<label class="depth-pill">'
-        f'<input type="radio" name="p0_depth" value="{esc(label)}"{" checked" if key == "builder" else ""}>'
-        f'<span>{esc(label)}</span>'
-        f"</label>"
-        for key, label in depths
-    )
-
-    if serve_mode:
-        toolbar_buttons = (
-            '<button class="btn btn-approve" id="btn-submit" onclick="submitIntake()">Generate 2A4 Spec &rarr;</button>'
-            '<button class="btn" onclick="loadExample()">Load Example</button>'
-            '<button class="btn" onclick="clearForm()">Clear</button>'
-            '<button class="btn" onclick="copyIntake()">Copy Brief</button>'
-        )
-    else:
-        toolbar_buttons = (
-            '<button class="btn btn-primary" onclick="copyIntake()">Copy Brief for Agent</button>'
-            '<button class="btn" onclick="loadExample()">Load Example</button>'
-            '<button class="btn" onclick="clearForm()">Clear</button>'
-        )
-
-    return f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>2A4 — Page 0 Intake Framework</title>
-<style>
-  :root {{
-    --ink: #0f172a;
-    --muted: #475569;
-    --border: #cbd5e1;
-    --soft: #f8fafc;
-    --accent: #1d4ed8;
-    --accent-soft: #eff6ff;
-    --good: #059669;
-    --bad: #dc2626;
-  }}
-  * {{ box-sizing: border-box; }}
-  body {{
-    margin: 0;
-    padding: 24px 16px 64px;
-    background: #e2e8f0;
-    color: var(--ink);
-    font: 13px/1.48 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  }}
-  .toolbar {{
-    position: sticky;
-    top: 10px;
-    z-index: 20;
-    max-width: 210mm;
-    margin: 0 auto 16px;
-    padding: 9px 14px;
-    background: #0f172a;
-    color: #f8fafc;
-    border-radius: 10px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.2);
-  }}
-  .toolbar-title {{ font-weight: 700; font-size: 13.5px; }}
-  .toolbar-actions {{ display: flex; gap: 8px; flex-wrap: wrap; }}
-  .btn {{
-    border: 1px solid #475569;
-    background: #1e293b;
-    color: #f8fafc;
-    padding: 6px 12px;
-    border-radius: 6px;
-    font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
-  }}
-  .btn:hover {{ background: #334155; }}
-  .btn:disabled {{ opacity: 0.55; cursor: not-allowed; }}
-  .btn-primary {{ background: #2563eb; border-color: #3b82f6; }}
-  .btn-primary:hover {{ background: #1d4ed8; }}
-  .btn-approve {{ background: #059669; border-color: #10b981; }}
-  .btn-approve:hover {{ background: #047857; }}
-  .toast {{ font-size: 11.5px; color: #86efac; margin-left: 8px; }}
-
-  .submitted-banner {{
-    display: none;
-    max-width: 210mm;
-    margin: 0 auto 14px;
-    padding: 12px 15px;
-    border-radius: 8px;
-    font-size: 13px;
-    font-weight: 600;
-  }}
-  .submitted-banner.ok {{ display: block; background: #ecfdf5; color: #065f46; border: 1px solid #10b981; }}
-
-  .sheet {{
-    width: 210mm;
-    max-width: 100%;
-    margin: 0 auto;
-    padding: 12mm 13mm;
-    background: #ffffff;
-    border-radius: 6px;
-    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.14);
-  }}
-  .sheet-header {{
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    border-bottom: 2px solid var(--ink);
-    padding-bottom: 9px;
-    margin-bottom: 12px;
-  }}
-  .sheet-header h1 {{ margin: 0; font-size: 20px; letter-spacing: -0.02em; }}
-  .sheet-header .sub {{ color: var(--muted); font-size: 12px; margin-top: 3px; }}
-  .badge {{
-    display: inline-block;
-    padding: 2px 9px;
-    border-radius: 999px;
-    background: var(--accent-soft);
-    color: var(--accent);
-    font-weight: 700;
-    font-size: 10.5px;
-  }}
-
-  .steps {{
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 6px;
-    margin-bottom: 14px;
-  }}
-  .step {{
-    padding: 6px 8px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--soft);
-    font-size: 10.8px;
-    color: var(--muted);
-  }}
-  .step.active {{
-    border-color: var(--accent);
-    background: var(--accent-soft);
-    color: var(--accent);
-    font-weight: 700;
-  }}
-
-  .card {{
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 11px 13px;
-    margin-bottom: 11px;
-    background: #ffffff;
-  }}
-  .card.invalid {{ border-color: var(--bad); background: #fef2f2; }}
-  .card-head {{
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    margin-bottom: 4px;
-  }}
-  .card-title {{
-    font-size: 12px;
-    font-weight: 800;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--accent);
-  }}
-  .req {{ font-size: 10.5px; color: var(--bad); font-weight: 700; }}
-  .opt {{ font-size: 10.5px; color: var(--muted); }}
-  .hint {{ font-size: 11.5px; color: var(--muted); margin-bottom: 7px; }}
-  .error-msg {{ display: none; color: var(--bad); font-size: 11.5px; font-weight: 600; margin-top: 4px; }}
-  .card.invalid .error-msg {{ display: block; }}
-
-  .chips {{ display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }}
-  .chip {{
-    border: 1px solid var(--border);
-    background: var(--soft);
-    color: var(--ink);
-    padding: 4px 10px;
-    border-radius: 999px;
-    font-size: 11.3px;
-    cursor: pointer;
-  }}
-  .chip:hover {{ border-color: var(--accent); }}
-  .chip.on {{
-    background: var(--accent);
-    border-color: var(--accent);
-    color: #ffffff;
-    font-weight: 600;
-  }}
-
-  .depth-row {{ display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }}
-  .depth-pill {{
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 4px 10px;
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    font-size: 11.5px;
-    background: var(--soft);
-    cursor: pointer;
-  }}
-
-  textarea {{
-    width: 100%;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    padding: 8px 10px;
-    font: inherit;
-    font-size: 12.5px;
-    line-height: 1.45;
-    resize: vertical;
-    min-height: 62px;
-    color: var(--ink);
-    background: #ffffff;
-  }}
-  textarea:focus {{ outline: 2px solid #93c5fd; border-color: var(--accent); }}
-  #p0-goal {{ min-height: 82px; }}
-  #p0-refs {{ min-height: 46px; }}
-
-  .footer-bar {{
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-top: 14px;
-    padding-top: 10px;
-    border-top: 1px solid var(--border);
-    font-size: 11.5px;
-    color: var(--muted);
-  }}
-</style>
-</head>
-<body>
-
-<div class="toolbar">
-  <div>
-    <span class="toolbar-title">2A4 — Page 0 Intake</span>
-    <span id="toast" class="toast"></span>
-  </div>
-  <div class="toolbar-actions">
-    {toolbar_buttons}
-  </div>
-</div>
-<div id="submitted-banner" class="submitted-banner" role="status" aria-live="polite"></div>
-
-<main class="sheet">
-  <header class="sheet-header">
-    <div>
-      <h1>Page 0 — Project Brief</h1>
-      <div class="sub">Fill in what you want to build. Your agent will decide the stack, skills, fan-out plan, and visuals on Page 1 &amp; Page 2.</div>
-    </div>
-    <div><span class="badge">Step 1 of 3</span></div>
-  </header>
-
-  <div class="steps">
-    <div class="step active">1. Page 0 · Fill Brief</div>
-    <div class="step">2. Page 1 · Plan &amp; Q&amp;A</div>
-    <div class="step">3. Page 2 · Visuals &amp; C4</div>
-    <div class="step">4. Fan-Out Build</div>
-  </div>
-
-  <section class="card" id="card-goal">
-    <div class="card-head">
-      <label class="card-title" for="p0-goal">1. Main Prompt / Goal</label>
-      <span class="req">Required</span>
-    </div>
-    <div class="hint">What are you building, and what problem should it solve? Plain words are fine.</div>
-    <textarea id="p0-goal" placeholder="e.g. Parse incoming PDF invoices, check them against purchase orders in Postgres, and post a daily digest of anomalies to Slack.">{esc(pre.get("goal", ""))}</textarea>
-    <div class="error-msg">Please describe your goal before generating the 2A4 spec.</div>
-  </section>
-
-  <section class="card">
-    <div class="card-head">
-      <label class="card-title" for="p0-target">2. Target, Output, Users &amp; Format</label>
-      <span class="opt">Pick chips and/or describe</span>
-    </div>
-    <div class="hint">Who will use this, and what does the finished deliverable look like?</div>
-    <div class="chips">{format_chip_html}</div>
-    <textarea id="p0-target" placeholder="e.g. Finance ops team of 4; output is a daily Slack summary with approve/flag actions plus a CSV attachment.">{esc(pre.get("target", ""))}</textarea>
-  </section>
-
-  <section class="card">
-    <div class="card-head">
-      <label class="card-title" for="p0-constraints">3. Constraints &amp; Non-Goals</label>
-      <span class="opt">Optional</span>
-    </div>
-    <div class="hint">Budget, timeline, stack or hosting limits, privacy/security rules, or things to leave out.</div>
-    <div class="chips">{constraint_chip_html}</div>
-    <textarea id="p0-constraints" placeholder="e.g. Under $50/mo infra, no external LLM training on invoice data, ship MVP in 1 week, reuse existing Postgres.">{esc(pre.get("constraints", ""))}</textarea>
-  </section>
-
-  <section class="card">
-    <div class="card-head">
-      <label class="card-title" for="p0-domain">4. Your Domain &amp; Skills</label>
-      <span class="opt">Calibrates depth &amp; jargon</span>
-    </div>
-    <div class="hint">Your profession, tools or languages you already know, and how technical the plan should be.</div>
-    <div class="depth-row">{depth_html}</div>
-    <textarea id="p0-domain" placeholder="e.g. Operations engineer comfortable with Python, SQL, and Docker; prefer low-maintenance code.">{esc(pre.get("domain", ""))}</textarea>
-  </section>
-
-  <section class="card">
-    <div class="card-head">
-      <label class="card-title" for="p0-refs">5. Extra Context or References</label>
-      <span class="opt">Optional</span>
-    </div>
-    <div class="hint">Existing repo/folder notes, links, or tools you want it inspired by.</div>
-    <textarea id="p0-refs" placeholder="e.g. Must fit into our existing monorepo under apps/billing; inspired by ...">{esc(pre.get("references", ""))}</textarea>
-  </section>
-
-  <div class="footer-bar">
-    <span>Tip: press <strong>Ctrl/Cmd + Enter</strong> to submit.</span>
-    <span>The agent will draft Page 1 (plan &amp; Q&amp;A) + Page 2 (visuals) before writing any code.</span>
-  </div>
-</main>
-
-<script>
-const SERVE_MODE = {serve_flag};
-const SUBMIT_TOKEN = {token_json};
-
-function toggleChip(btn) {{
-  btn.classList.toggle("on");
-}}
-
-function selectedChips(group) {{
-  return Array.from(document.querySelectorAll(`.chip.on[data-group="${{group}}"]`)).map(b => b.dataset.value);
-}}
-
-function showToast(msg) {{
-  const el = document.getElementById("toast");
-  el.textContent = msg;
-  setTimeout(() => {{ if (el.textContent === msg) el.textContent = ""; }}, 3000);
-}}
-
-function collectIntake() {{
-  const formats = selectedChips("format");
-  const constraint_tags = selectedChips("constraint");
-  const depthEl = document.querySelector('input[name="p0_depth"]:checked');
-  const depth = depthEl ? depthEl.value : "";
-
-  const targetText = document.getElementById("p0-target").value.trim();
-  const constraintText = document.getElementById("p0-constraints").value.trim();
-  const domainText = document.getElementById("p0-domain").value.trim();
-
-  const target = [formats.length ? "Format: " + formats.join(", ") : "", targetText].filter(Boolean).join(" — ");
-  const constraints = [constraint_tags.join(", "), constraintText].filter(Boolean).join(" — ");
-  const domain = [depth ? "Depth: " + depth : "", domainText].filter(Boolean).join(" — ");
-
-  return {{
-    stage: "page0",
-    goal: document.getElementById("p0-goal").value.trim(),
-    target: target,
-    formats: formats,
-    constraints: constraints,
-    constraint_tags: constraint_tags,
-    domain: domain,
-    depth: depth,
-    references: document.getElementById("p0-refs").value.trim()
-  }};
-}}
-
-function formatIntakeMarkdown(p) {{
-  const lines = [
-    "## 2A4 Page 0 — Project Brief",
-    "",
-    "- **Goal:** " + (p.goal || "(not provided)"),
-    "- **Target / Output / Users / Format:** " + (p.target || "(not provided)"),
-    "- **Constraints:** " + (p.constraints || "(none specified)"),
-    "- **Domain & Skills:** " + (p.domain || "(not specified)")
-  ];
-  if (p.references) {{
-    lines.push("- **References:** " + p.references);
-  }}
-  return lines.join("\\n");
-}}
-
-function loadExample() {{
-  document.getElementById("p0-goal").value = "Parse incoming PDF/email invoices, flag anomalies against purchase orders, and post a daily approval digest to Slack.";
-  document.getElementById("p0-target").value = "Finance ops team (4 people); output is a Slack Block Kit digest + CSV export + audit log.";
-  document.getElementById("p0-constraints").value = "Under $50/mo infra, no external LLM training on invoice data, ship MVP in 1 week, Postgres already available.";
-  document.getElementById("p0-domain").value = "Operations engineer comfortable with Python, SQL, and Docker; wants low-maintenance code.";
-  document.getElementById("p0-refs").value = "";
-  document.querySelectorAll(".chip").forEach(b => {{
-    b.classList.toggle("on", b.dataset.value === "Bot / Automation" || b.dataset.value === "No external data egress");
-  }});
-  document.getElementById("card-goal").classList.remove("invalid");
-  showToast("Loaded example brief.");
-}}
-
-function clearForm() {{
-  ["p0-goal", "p0-target", "p0-constraints", "p0-domain", "p0-refs"].forEach(id => {{
-    document.getElementById(id).value = "";
-  }});
-  document.querySelectorAll(".chip.on").forEach(b => b.classList.remove("on"));
-  document.getElementById("card-goal").classList.remove("invalid");
-  showToast("Cleared.");
-}}
-
-function copyIntake() {{
-  const payload = collectIntake();
-  if (!payload.goal) {{
-    document.getElementById("card-goal").classList.add("invalid");
-    document.getElementById("p0-goal").focus();
-    return;
-  }}
-  const text = formatIntakeMarkdown(payload);
-  if (navigator.clipboard && navigator.clipboard.writeText) {{
-    navigator.clipboard.writeText(text).then(() => showToast("Copied Page 0 brief!"));
-  }} else {{
-    prompt("Copy your Page 0 brief:", text);
-  }}
-}}
-
-async function submitIntake() {{
-  if (!SERVE_MODE) return copyIntake();
-  const payload = collectIntake();
-  const goalCard = document.getElementById("card-goal");
-  if (!payload.goal) {{
-    goalCard.classList.add("invalid");
-    document.getElementById("p0-goal").focus();
-    return;
-  }}
-  goalCard.classList.remove("invalid");
-
-  const btn = document.getElementById("btn-submit");
-  if (btn) btn.disabled = true;
-  try {{
-    const res = await fetch("/submit", {{
-      method: "POST",
-      headers: {{
-        "Content-Type": "application/json",
-        "X-2A4-Token": SUBMIT_TOKEN
-      }},
-      body: JSON.stringify(payload)
-    }});
-    if (!res.ok) throw new Error("Server returned " + res.status);
-    const banner = document.getElementById("submitted-banner");
-    banner.className = "submitted-banner ok";
-    banner.textContent = "Page 0 sent to your agent! It is drafting Page 1 (plan & Q&A) and Page 2 (visuals) now — your 2A4 spec sheet will open next.";
-    showToast("Sent to agent!");
-  }} catch (err) {{
-    if (btn) btn.disabled = false;
-    showToast("Could not reach agent (" + err.message + "). Use Copy Brief instead.");
-  }}
-}}
-
-document.addEventListener("keydown", (ev) => {{
-  if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter") {{
-    ev.preventDefault();
-    submitIntake();
-  }}
-}});
-document.getElementById("p0-goal").addEventListener("input", () => {{
-  document.getElementById("card-goal").classList.remove("invalid");
-}});
-</script>
-</body>
-</html>
-"""
-
-
-def format_intake_markdown(payload: dict[str, Any]) -> str:
-    lines = [
-        "## 2A4 Page 0 — Project Brief",
-        "",
-        f"- **Goal:** {payload.get('goal') or '(not provided)'}",
-        f"- **Target / Output / Users / Format:** {payload.get('target') or '(not provided)'}",
-        f"- **Constraints:** {payload.get('constraints') or '(none specified)'}",
-        f"- **Domain & Skills:** {payload.get('domain') or '(not specified)'}",
-    ]
-    refs = (payload.get("references") or "").strip()
-    if refs:
-        lines.append(f"- **References:** {refs}")
-    lines.extend(
-        [
-            "",
-            "Next: Decide stack, skills, fan-out plan, folder structure, questions, C4 visuals, and output preview -> write 2a4-spec.json -> run --serve.",
-        ]
     )
     return "\n".join(lines)
 
@@ -1717,7 +1014,7 @@ def serve_review(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Open Page 0 intake or render/serve a 2A4 JSON spec as a two-A4 interactive HTML sheet.")
+    parser = argparse.ArgumentParser(description="Open Page 0 intake or render/serve a 2A4 JSON spec as a tabbed two-A4 interactive HTML sheet.")
     parser.add_argument("spec", nargs="?", type=Path, help="Path to 2A4 JSON spec file (omit when using --intake)")
     parser.add_argument("--intake", action="store_true", help="Open the interactive Page 0 intake form in the browser and print the filled brief to stdout")
     parser.add_argument("--goal", default="", help="With --intake, pre-fill the Goal field")

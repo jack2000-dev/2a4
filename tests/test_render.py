@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Tests for skills/2a4/scripts/render_2a4.py."""
+"""Tests for skills/2a4/scripts/render_2a4.py and its frontend assets."""
 
 from __future__ import annotations
 
 import importlib.util
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "skills" / "2a4" / "scripts" / "render_2a4.py"
+ASSETS = ROOT / "skills" / "2a4" / "assets"
 EXAMPLE = ROOT / "skills" / "2a4" / "templates" / "spec.example.json"
 
 _spec = importlib.util.spec_from_file_location("render_2a4", SCRIPT)
@@ -29,20 +31,56 @@ def example() -> dict:
     return json.loads(EXAMPLE.read_text(encoding="utf-8"))
 
 
+def extract_token(html_doc: str) -> str:
+    match = re.search(r'"submitToken"\s*:\s*"([^"]+)"', html_doc)
+    assert match is not None, "submitToken not found in rendered HTML"
+    return match.group(1)
+
+
 class TestRender2A4(unittest.TestCase):
-    def test_example_spec_validates_and_renders_both_pages(self) -> None:
+    def test_example_spec_validates_and_renders_tabbed_pages(self) -> None:
         data = example()
         self.assertEqual(render_2a4.validate_spec(data), [])
 
         out = render_2a4.render_html(data)
-        self.assertIn("sheet-portrait", out)
-        self.assertIn("sheet-landscape", out)
-        self.assertIn("@page portrait-page { size: A4 portrait;", out)
-        self.assertIn("@page landscape-page { size: A4 landscape;", out)
+        for panel in ("page0", "page1", "page2"):
+            self.assertIn(f'data-panel="{panel}"', out)
+            self.assertIn(f'data-tab="{panel}"', out)
+        self.assertIn('data-tab="all"', out)
+        self.assertIn("@page portrait-page", out)
+        self.assertIn("@page landscape-page", out)
         self.assertIn("Copy Answers for Agent", out)
         self.assertIn("fanout-svg", out)
         for worker in data["page1"]["agents"]["workers"]:
             self.assertIn(worker["name"], out)
+
+    def test_stress_spec_long_names_and_many_workers(self) -> None:
+        data = example()
+        data["page1"]["tech_stack"].append(
+            {
+                "name": "Browser localStorage + Python static server",
+                "why": "Persists top scores locally and serves .wasm with proper MIME type for instant local play.",
+            }
+        )
+        data["page1"]["agents"]["workers"] = [
+            {"name": f"Worker {i}: Subsystem {i}", "slice": f"crates/app-core/src/{{mod_{i},types_{i}}}.rs", "task": f"Build module {i}"}
+            for i in range(1, 7)
+        ]
+        data["page1"]["agents"]["count"] = 6
+        out = render_2a4.render_html(data)
+        # All 6 workers appear in both cards and dynamic fan-out SVG (no truncation at 4)
+        self.assertIn("Worker 6: Subsystem 6", out)
+        self.assertIn("Browser localStorage + Python static server", out)
+        self.assertNotIn("td class=\"nowrap\"", out)
+
+    def test_js_assets_pass_node_syntax_check(self) -> None:
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        for js_name in ("spec.js", "intake.js"):
+            js_path = ASSETS / js_name
+            run = subprocess.run([node, "--check", str(js_path)], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, f"{js_name} syntax error: {run.stderr}")
 
     def test_missing_pages_are_reported(self) -> None:
         errors = render_2a4.validate_spec({"title": "Incomplete"})
@@ -87,7 +125,7 @@ class TestRender2A4(unittest.TestCase):
             self.assertEqual(run.returncode, 1)
             self.assertIn("spec error", run.stderr)
 
-    def test_serve_review_token_check_and_approve(self) -> None:
+    def test_serve_review_token_check_notes_and_approve(self) -> None:
         data = example()
         ready = threading.Event()
         info: dict[str, str] = {}
@@ -124,11 +162,11 @@ class TestRender2A4(unittest.TestCase):
                 "needs": [{"label": "Slack token", "checked": True}],
                 "answers": [{"id": "q1", "question": "Threshold?", "answer": "Exact match"}],
                 "extra_requirements": "Export JSON too",
+                "node_notes": [{"id": "db", "label": "Finance Postgres", "note": "Use read replica for reports"}],
                 "c4_layout": [{"id": "ops", "x": 120, "y": 140}],
             }
         ).encode("utf-8")
 
-        # Wrong token is rejected
         bad_req = urllib.request.Request(
             info["url"] + "submit",
             data=payload,
@@ -139,7 +177,6 @@ class TestRender2A4(unittest.TestCase):
             urllib.request.urlopen(bad_req, timeout=5)
         self.assertEqual(ctx.exception.code, 403)
 
-        # Valid token succeeds and shuts down server
         ok_req = urllib.request.Request(
             info["url"] + "submit",
             data=payload,
@@ -163,6 +200,8 @@ class TestRender2A4(unittest.TestCase):
         self.assertIn("Updated goal", md)
         self.assertIn("- [x] Slack token", md)
         self.assertIn("Export JSON too", md)
+        self.assertIn("### Component Notes", md)
+        self.assertIn("Use read replica for reports", md)
         self.assertIn("ops (120, 140)", md)
 
     def test_cli_serve_revise_and_response_out(self) -> None:
@@ -200,10 +239,7 @@ class TestRender2A4(unittest.TestCase):
 
                 with urllib.request.urlopen(url, timeout=5) as resp:
                     html_doc = resp.read().decode("utf-8")
-                token_match = re.search(r'const SUBMIT_TOKEN = "([^"]+)";', html_doc)
-                self.assertIsNotNone(token_match)
-                assert token_match is not None
-                token = token_match.group(1)
+                token = extract_token(html_doc)
 
                 payload = json.dumps(
                     {
@@ -229,7 +265,6 @@ class TestRender2A4(unittest.TestCase):
                 self.assertIn("Use SQLite instead of Postgres", stdout)
                 saved = json.loads(resp_path.read_text(encoding="utf-8"))
                 self.assertEqual(saved["decision"], "revise")
-                # Static copy has no live submit button
                 static_html = static_path.read_text(encoding="utf-8")
                 self.assertNotIn("Approve &amp; Build", static_html)
                 self.assertIn("Copy Answers for Agent", static_html)
@@ -278,7 +313,6 @@ class TestRender2A4(unittest.TestCase):
             self.assertIn("Initial idea", body)
             self.assertIn("Generate 2A4 Spec", body)
 
-        # Reject empty goal with 400
         empty_req = urllib.request.Request(
             info["url"] + "submit",
             data=json.dumps({"stage": "page0", "goal": "   "}).encode("utf-8"),
@@ -289,7 +323,6 @@ class TestRender2A4(unittest.TestCase):
             urllib.request.urlopen(empty_req, timeout=5)
         self.assertEqual(ctx.exception.code, 400)
 
-        # Reject invalid token with 403
         bad_tok = urllib.request.Request(
             info["url"] + "submit",
             data=json.dumps({"stage": "page0", "goal": "Build CLI"}).encode("utf-8"),
@@ -300,7 +333,6 @@ class TestRender2A4(unittest.TestCase):
             urllib.request.urlopen(bad_tok, timeout=5)
         self.assertEqual(ctx.exception.code, 403)
 
-        # Valid submission succeeds and shuts down server
         ok_req = urllib.request.Request(
             info["url"] + "submit",
             data=json.dumps(
@@ -375,10 +407,7 @@ class TestRender2A4(unittest.TestCase):
                 with urllib.request.urlopen(url, timeout=5) as resp:
                     html_doc = resp.read().decode("utf-8")
                 self.assertIn("Pre-filled goal", html_doc)
-                token_match = re.search(r'const SUBMIT_TOKEN = "([^"]+)";', html_doc)
-                self.assertIsNotNone(token_match)
-                assert token_match is not None
-                token = token_match.group(1)
+                token = extract_token(html_doc)
 
                 req = urllib.request.Request(
                     url + "submit",

@@ -16,7 +16,7 @@ You can also pass a rough idea (`/2a4 invoice triage bot`) to pre-fill the goal 
 | **1. Plan and questions** | A4 portrait | Your Page 0 brief (editable) · what the agent needs from you · system plan and tech stack, one line of why each · skills it will use · how many sub-agents and what each owns · folder structure · questions with a recommended answer, plus a box for extra requirements |
 | **2. Visuals** | A4 landscape | Interactive C4 diagram (drag the boxes) · agent fan-out graph · preview of what the output will look like |
 
-Both browser steps run on a built-in localhost server (`127.0.0.1`, zero dependencies) and return your input straight to the agent when you click **Generate 2A4 Spec**, **Approve & Build**, or **Request Changes**. You can also write standalone HTML files (`--out`) or press **Print / Save 2×A4 PDF** for one portrait page and one landscape page.
+Both browser steps run on a built-in localhost server (`127.0.0.1`, zero dependencies) and return your input straight to the agent when you click **Generate 2A4 Spec**, **Approve & Build**, or **Request Changes**. On the spec sheet, each page gets its own clean tab (**Page 0 · Brief**, **Page 1 · Plan & Q&A**, **Page 2 · Visuals**, plus an **All** view) so nothing feels cramped; on Page 2 you can drag, zoom, and attach notes directly onto C4 diagram components. You can also write standalone HTML files (`--out`) or press **Print 2×A4** for one portrait page and one landscape page.
 
 ## How it works
 
