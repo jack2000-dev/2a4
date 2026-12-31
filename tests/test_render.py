@@ -238,6 +238,175 @@ class TestRender2A4(unittest.TestCase):
                     proc.kill()
                     proc.wait(timeout=5)
 
+    def test_intake_html_prefill_and_escaping(self) -> None:
+        out = render_2a4.render_intake_html(
+            {"goal": '<script>alert("x")</script>', "domain": "Python engineer"},
+            serve_mode=True,
+            submit_token="tok-123",
+        )
+        self.assertIn("Page 0 — Project Brief", out)
+        self.assertIn("Generate 2A4 Spec", out)
+        self.assertIn("Python engineer", out)
+        self.assertNotIn('<script>alert("x")</script>', out)
+        self.assertIn("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;", out)
+
+    def test_serve_intake_validation_and_submit(self) -> None:
+        ready = threading.Event()
+        info: dict[str, str] = {}
+        box: dict[str, object] = {}
+
+        def on_ready(url: str, token: str) -> None:
+            info["url"] = url
+            info["token"] = token
+            ready.set()
+
+        def run_server() -> None:
+            box["result"] = render_2a4.serve_intake(
+                {"goal": "Initial idea"},
+                port=0,
+                open_browser=False,
+                on_ready=on_ready,
+            )
+
+        thread = threading.Thread(target=run_server, daemon=True)
+        thread.start()
+        self.assertTrue(ready.wait(timeout=5), "intake server did not start")
+
+        with urllib.request.urlopen(info["url"], timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            body = resp.read().decode("utf-8")
+            self.assertIn("Initial idea", body)
+            self.assertIn("Generate 2A4 Spec", body)
+
+        # Reject empty goal with 400
+        empty_req = urllib.request.Request(
+            info["url"] + "submit",
+            data=json.dumps({"stage": "page0", "goal": "   "}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-2A4-Token": info["token"]},
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(empty_req, timeout=5)
+        self.assertEqual(ctx.exception.code, 400)
+
+        # Reject invalid token with 403
+        bad_tok = urllib.request.Request(
+            info["url"] + "submit",
+            data=json.dumps({"stage": "page0", "goal": "Build CLI"}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-2A4-Token": "nope"},
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(bad_tok, timeout=5)
+        self.assertEqual(ctx.exception.code, 403)
+
+        # Valid submission succeeds and shuts down server
+        ok_req = urllib.request.Request(
+            info["url"] + "submit",
+            data=json.dumps(
+                {
+                    "stage": "page0",
+                    "goal": "Build a backup monitor",
+                    "target": "Format: CLI Tool — Ops engineer",
+                    "constraints": "Local / Offline first — Zero cloud spend",
+                    "domain": "Depth: Engineer (deep technical) — Linux + Python",
+                    "references": "Inspired by restic",
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-2A4-Token": info["token"]},
+            method="POST",
+        )
+        with urllib.request.urlopen(ok_req, timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            ack = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(ack["ok"])
+            self.assertEqual(ack["stage"], "page0")
+
+        thread.join(timeout=5)
+        self.assertFalse(thread.is_alive())
+        result = box["result"]
+        assert isinstance(result, dict)
+        md = render_2a4.format_intake_markdown(result)
+        self.assertIn("Build a backup monitor", md)
+        self.assertIn("Inspired by restic", md)
+
+    def test_cli_intake_prefill_and_static_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            static_p0 = Path(tmp) / "page0.html"
+            static_run = subprocess.run(
+                [sys.executable, str(SCRIPT), "--intake", "--no-serve", "--goal", "Rough idea", "--out", str(static_p0)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(static_run.returncode, 0, static_run.stderr)
+            static_html = static_p0.read_text(encoding="utf-8")
+            self.assertIn("Rough idea", static_html)
+            self.assertIn("Copy Brief for Agent", static_html)
+
+            resp_path = Path(tmp) / "intake.json"
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    str(SCRIPT),
+                    "--intake",
+                    "--no-open",
+                    "--goal",
+                    "Pre-filled goal",
+                    "--response-out",
+                    str(resp_path),
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                assert proc.stderr is not None
+                url = ""
+                for _ in range(10):
+                    line = proc.stderr.readline()
+                    if not line:
+                        break
+                    match = re.search(r"(http://127\.0\.0\.1:\d+/)", line)
+                    if match:
+                        url = match.group(1)
+                        break
+                self.assertTrue(url, "CLI --intake did not print server URL")
+
+                with urllib.request.urlopen(url, timeout=5) as resp:
+                    html_doc = resp.read().decode("utf-8")
+                self.assertIn("Pre-filled goal", html_doc)
+                token_match = re.search(r'const SUBMIT_TOKEN = "([^"]+)";', html_doc)
+                self.assertIsNotNone(token_match)
+                assert token_match is not None
+                token = token_match.group(1)
+
+                req = urllib.request.Request(
+                    url + "submit",
+                    data=json.dumps(
+                        {
+                            "stage": "page0",
+                            "goal": "Final goal",
+                            "target": "Web App",
+                            "constraints": "Fast MVP",
+                            "domain": "Builder",
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "X-2A4-Token": token},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+
+                stdout, stderr = proc.communicate(timeout=5)
+                self.assertEqual(proc.returncode, 0, stderr)
+                self.assertIn("Final goal", stdout)
+                saved = json.loads(resp_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved["goal"], "Final goal")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+
 
 if __name__ == "__main__":
     unittest.main()

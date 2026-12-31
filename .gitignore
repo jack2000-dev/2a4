@@ -3,3 +3,5 @@ __pycache__/
 .DS_Store
 2a4-spec.json
 2a4-spec.html
+2a4-intake.json
+2a4-page0.html

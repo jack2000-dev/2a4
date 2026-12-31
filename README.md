@@ -1,26 +1,29 @@
 # 2a4
 
-An [Agent Skill](https://agentskills.io) that turns a request into a **two-page A4 spec sheet** you can review before the agent writes any code. Once you approve, the agent builds it by fanning out sub-agents.
+An [Agent Skill](https://agentskills.io) that opens an interactive **Page 0** brief template in your browser the moment you run `/2a4`, turns it into a **two-page A4 spec sheet** for you to review and adjust, and then builds it with fan-out sub-agents.
 
 ```text
-/2a4 a bot that reads our invoice PDFs, checks them against purchase orders, and posts a daily digest to Slack
+/2a4
 ```
 
-## The two pages
+You can also pass a rough idea (`/2a4 invoice triage bot`) to pre-fill the goal box.
+
+## The pages
 
 | Page | Layout | What's on it |
 |---|---|---|
-| **1. Plan and questions** | A4 portrait | Your goal, target, constraints, and domain (editable) · what the agent needs from you · system plan and tech stack, one line of why each · skills it will use · how many sub-agents and what each owns · folder structure · questions with a recommended answer, plus a box for extra requirements |
+| **0. Intake framework** | Interactive browser form | Opens right when you invoke `/2a4`: your goal · target, output, users, and format (with quick-pick chips) · constraints and non-goals · your domain, skills, and technical depth · optional references |
+| **1. Plan and questions** | A4 portrait | Your Page 0 brief (editable) · what the agent needs from you · system plan and tech stack, one line of why each · skills it will use · how many sub-agents and what each owns · folder structure · questions with a recommended answer, plus a box for extra requirements |
 | **2. Visuals** | A4 landscape | Interactive C4 diagram (drag the boxes) · agent fan-out graph · preview of what the output will look like |
 
-When you run `/2a4`, the renderer starts a local review server (`--serve`) and opens the sheet in your browser. Edit the intake, answer the questions, add extra requirements, or drag diagram boxes, then click **Approve & Build** (or **Request Changes** to iterate). Your review goes straight back to the agent and the local server exits. You can also render a standalone HTML file (`--out`), use **Copy Answers for Agent**, or **Print / Save 2×A4 PDF** for one portrait page and one landscape page.
+Both browser steps run on a built-in localhost server (`127.0.0.1`, zero dependencies) and return your input straight to the agent when you click **Generate 2A4 Spec**, **Approve & Build**, or **Request Changes**. You can also write standalone HTML files (`--out`) or press **Print / Save 2×A4 PDF** for one portrait page and one landscape page.
 
 ## How it works
 
-1. **Intake.** The agent fills in your goal, target, constraints, and domain from what you said. It marks guesses as `assumed` instead of interviewing you first.
+1. **Page 0 in the browser.** Run `/2a4`. The agent runs `render_2a4.py --intake`, which opens the Page 0 template in your browser. Fill in your brief and click **Generate 2A4 Spec**.
 2. **Decide.** The agent picks the stack, the skills, and the sub-agent plan. It asks you only about scope, cost, or product behavior.
-3. **Render & open.** The agent writes a JSON spec and runs `skills/2a4/scripts/render_2a4.py --serve`, which opens the sheet in your browser.
-4. **Review.** You answer, adjust, and click **Approve & Build** (or **Request Changes** so the agent updates the spec and re-opens it).
+3. **Page 1 + Page 2 in the browser.** The agent writes `2a4-spec.json` and runs `render_2a4.py 2a4-spec.json --serve`, which opens the two-A4 spec sheet in your browser.
+4. **Review.** Answer questions, adjust requirements, drag diagram boxes, and click **Approve & Build** (or **Request Changes** so the agent revises the spec and re-opens it).
 5. **Build.** It does the blocking steps first (scaffold and shared contracts), fans out independent slices to sub-agents that each own their files, then merges and verifies. See [`fan-out.md`](./skills/2a4/references/fan-out.md).
 
 ## Install
@@ -29,12 +32,15 @@ When you run `/2a4`, the renderer starts a local review server (`--serve`) and o
 npx skills add jack2000-dev/2a4
 ```
 
-Or copy `skills/2a4/` into your harness's skills folder: `~/.claude/skills/` for Claude Code, `~/.agents/skills/` for most others. The renderer needs only Python 3.9 or later, with no packages.
+Or copy `skills/2a4/` into your harness's skills folder: `~/.claude/skills/` for Claude Code, `~/.agents/skills/` for most others. The script needs only Python 3.9 or later, with no packages.
 
-## Try the renderer
+## Try it locally
 
 ```bash
-# Open in your browser with Approve & Build / Request Changes
+# 1. Open the Page 0 intake template in your browser
+python3 skills/2a4/scripts/render_2a4.py --intake
+
+# 2. Open the worked Page 1 + Page 2 example in your browser
 python3 skills/2a4/scripts/render_2a4.py skills/2a4/templates/spec.example.json --serve
 
 # Or write a standalone HTML file
@@ -45,7 +51,7 @@ python3 skills/2a4/scripts/render_2a4.py skills/2a4/templates/spec.example.json 
 
 ```bash
 python3 scripts/validate.py            # frontmatter, links, referenced files, example spec
-python3 -m unittest discover tests -v  # renderer tests
+python3 -m unittest discover tests -v  # renderer & review server tests
 ```
 
 ## Inspired by

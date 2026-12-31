@@ -1,25 +1,29 @@
 ---
 name: 2a4
-description: Turn a request into a two-A4 interactive spec sheet before any code is written. Page 1 (portrait) holds the intake, what the agent needs from you, the plan and tech stack, skills, the sub-agent fan-out plan, the folder structure, and questions. Page 2 (landscape) holds the visuals, an interactive C4 diagram, the agent fan-out graph, and an output preview. After the human reviews and approves, build it with fan-out sub-agents. Use for /2a4, "2a4 this", "two-page spec", or when the user wants to review a visual plan before building.
+description: Open an interactive Page 0 brief template in the browser right when /2a4 is called, then turn the user's brief into a two-A4 interactive spec sheet — Page 1 (portrait) with prerequisites, plan and tech stack, skills, fan-out sub-agent plan, folder structure, and questions, plus Page 2 (landscape) with an interactive C4 diagram, fan-out graph, and output preview — and build with fan-out sub-agents after approval. Use for /2a4, "2a4 this", "two-page spec", or when the user wants a structured browser template and visual spec before building.
 disable-model-invocation: true
 ---
 
 # 2A4
 
-Two A4 pages the human can read, answer, adjust, and approve. Then you build it by fanning out sub-agents, so each one works with a small, focused context.
+When the user invokes `/2a4`, open the **Page 0** intake framework in their browser first so they can fill in what they want cleanly, then draft **Page 1** (vertical plan & Q&A) and **Page 2** (horizontal visuals) in the browser for review, and build with fan-out sub-agents after approval.
 
 Write no implementation code until the human approves the sheet.
 
-## 1. Intake (Page 0)
+## 1. Open Page 0 in the browser (Intake)
 
-Fill four fields from the user's message, the repository, and anything else in front of you:
+As soon as the user runs `/2a4`, run the built-in intake server (using the path to this skill's folder) so a browser tab opens immediately with the Page 0 template ready to fill in:
 
-1. **Goal:** what to build and why.
-2. **Target, output, users, format:** who uses it and what the finished deliverable is.
-3. **Constraints:** time, budget, stack or hosting limits, security or compliance, and non-goals.
-4. **Domain:** the user's profession, skills, and technical depth. Match your jargon and detail to it.
+```bash
+python3 <this skill folder>/scripts/render_2a4.py --intake
+```
 
-Do not interview the user before drafting. Fill each gap with your most likely assumption, mark it `assumed`, and put the choices that matter in the Page 1 questions.
+- If the user included a rough idea after `/2a4`, pre-fill it with `--goal "<their text>"` (and `--target`, `--constraints`, `--domain` if they gave those too) so they can refine it in the browser instead of retyping.
+- If your harness has a built-in browser preview or you are on a remote host, pass `--no-open` and open or share the printed `http://127.0.0.1:<port>/` URL.
+- If a live localhost server cannot be reached, write a static Page 0 form with `--intake --no-serve --out 2a4-page0.html` (or collect the 4 fields in chat).
+- Skip `--intake` only when the user already gave a complete brief covering all four Page 0 fields (goal, target/output/users/format, constraints, domain) and explicitly asked to jump straight to the spec sheet.
+
+When the user clicks **Generate 2A4 Spec**, the command prints their Page 0 brief to stdout and exits. Fill any blank optional fields with your most likely assumption, marked `assumed`, and put real choices in Page 1's questions.
 
 ## 2. Decide
 
@@ -30,19 +34,18 @@ You make the engineering calls. Ask the user only about scope, cost, or product 
 - **Agent plan:** the orchestration mode, the exact number of workers, each worker's slice and owned paths, and why. Follow [`references/fan-out.md`](references/fan-out.md).
 - **Needs from the user:** permissions, environment setup, secrets, accounts, and access, each marked required or optional.
 
-## 3. Render and open for review
+## 3. Render and open Page 1 + Page 2 for review
 
-Write a JSON spec in the shape of [`templates/spec.example.json`](templates/spec.example.json). Save it as `2a4-spec.json` in the workspace, or in a temporary folder if the repository should stay clean. Validate it first, then serve it in the browser, using the path to this skill's folder:
+Write a JSON spec in the shape of [`templates/spec.example.json`](templates/spec.example.json). Save it as `2a4-spec.json` in the workspace, or in a temporary folder if the repository should stay clean. Validate it first, then serve it in the browser:
 
 ```bash
 python3 <this skill folder>/scripts/render_2a4.py 2a4-spec.json --check
 python3 <this skill folder>/scripts/render_2a4.py 2a4-spec.json --serve
 ```
 
-The script needs only Python 3.9 or later and no packages. `--serve` starts a localhost server, opens the sheet in the user's browser, waits until they press **Approve & Build** or **Request Changes**, prints their edits and answers to stdout, and exits.
+The script needs only Python 3.9 or later and no packages. `--serve` starts a localhost server, opens the two-A4 sheet in the user's browser, waits until they press **Approve & Build** or **Request Changes**, prints their edits and answers to stdout, and exits.
 
-- If your harness has a built-in browser preview or you are on a remote host, pass `--no-open` and open or share the printed `http://127.0.0.1:<port>/` URL.
-- If a live localhost server cannot be reached, render a standalone file instead (`--out 2a4-spec.html`) and let the user answer via **Copy Answers for Agent** or chat.
+- Pass `--no-open` if you are on a remote host or using a harness preview pane, or `--out 2a4-spec.html` for a standalone offline file (**Copy Answers for Agent**).
 
 **Page 1, portrait. Plan and questions.** Keep it dense enough to fit one page:
 
@@ -77,7 +80,7 @@ After approval:
 2. Do the blocking steps yourself first: scaffolding, shared types, schemas, and contracts.
 3. Fan out the independent slices per [`references/fan-out.md`](references/fan-out.md). Each worker that writes gets its own files or its own worktree.
 4. Merge in dependency order, run every check, and verify the result on its real surface: the running app, the CLI, or the API.
-5. Delete `2a4-spec.*` if it does not belong in the repository.
+5. Delete temporary `2a4-*` files if they do not belong in the repository.
 
 **Reply if waiting on static review:** the sheet path or URL, the intake summary, key decisions, what you need, and the numbered questions.
 
