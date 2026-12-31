@@ -7,6 +7,8 @@ Page 2: A4 Landscape (297mm x 210mm) — interactive drag-and-drop C4 architectu
         diagram, agent fan-out graph, and output preview.
 
 Usage:
+  python3 render_2a4.py --intake
+  python3 render_2a4.py --intake --goal "Rough idea to pre-fill"
   python3 render_2a4.py spec.json --serve
   python3 render_2a4.py spec.json --out 2a4-spec.html
   python3 render_2a4.py spec.json --check
@@ -1042,20 +1044,546 @@ def format_review_markdown(payload: dict[str, Any], initial_nodes: list[dict[str
     return "\n".join(lines)
 
 
-def serve_review(
-    spec: dict[str, Any],
+def render_intake_html(
+    prefill: dict[str, str] | None = None,
+    *,
+    serve_mode: bool = False,
+    submit_token: str = "",
+) -> str:
+    """Render the interactive Page 0 intake template/framework for the browser."""
+    pre = prefill or {}
+    serve_flag = "true" if serve_mode else "false"
+    token_json = json.dumps(submit_token).replace("</", "<\\/")
+
+    format_chips = [
+        "Web App",
+        "CLI Tool",
+        "API / Backend",
+        "Bot / Automation",
+        "Data Pipeline",
+        "Dashboard / Report",
+        "Agent Skill / Plugin",
+    ]
+    constraint_chips = [
+        "Low / $0 infra cost",
+        "Local / Offline first",
+        "No external data egress",
+        "Ship MVP fast",
+        "Minimal dependencies",
+        "Use existing repo stack",
+    ]
+    depths = [
+        ("plain", "Plain English (non-technical)"),
+        ("builder", "Builder (comfortable with tools)"),
+        ("engineer", "Engineer (deep technical)"),
+    ]
+
+    format_chip_html = "".join(
+        f'<button type="button" class="chip" data-group="format" data-value="{esc(label)}" onclick="toggleChip(this)">{esc(label)}</button>'
+        for label in format_chips
+    )
+    constraint_chip_html = "".join(
+        f'<button type="button" class="chip" data-group="constraint" data-value="{esc(label)}" onclick="toggleChip(this)">{esc(label)}</button>'
+        for label in constraint_chips
+    )
+    depth_html = "".join(
+        f'<label class="depth-pill">'
+        f'<input type="radio" name="p0_depth" value="{esc(label)}"{" checked" if key == "builder" else ""}>'
+        f'<span>{esc(label)}</span>'
+        f"</label>"
+        for key, label in depths
+    )
+
+    if serve_mode:
+        toolbar_buttons = (
+            '<button class="btn btn-approve" id="btn-submit" onclick="submitIntake()">Generate 2A4 Spec &rarr;</button>'
+            '<button class="btn" onclick="loadExample()">Load Example</button>'
+            '<button class="btn" onclick="clearForm()">Clear</button>'
+            '<button class="btn" onclick="copyIntake()">Copy Brief</button>'
+        )
+    else:
+        toolbar_buttons = (
+            '<button class="btn btn-primary" onclick="copyIntake()">Copy Brief for Agent</button>'
+            '<button class="btn" onclick="loadExample()">Load Example</button>'
+            '<button class="btn" onclick="clearForm()">Clear</button>'
+        )
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>2A4 — Page 0 Intake Framework</title>
+<style>
+  :root {{
+    --ink: #0f172a;
+    --muted: #475569;
+    --border: #cbd5e1;
+    --soft: #f8fafc;
+    --accent: #1d4ed8;
+    --accent-soft: #eff6ff;
+    --good: #059669;
+    --bad: #dc2626;
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0;
+    padding: 24px 16px 64px;
+    background: #e2e8f0;
+    color: var(--ink);
+    font: 13px/1.48 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }}
+  .toolbar {{
+    position: sticky;
+    top: 10px;
+    z-index: 20;
+    max-width: 210mm;
+    margin: 0 auto 16px;
+    padding: 9px 14px;
+    background: #0f172a;
+    color: #f8fafc;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.2);
+  }}
+  .toolbar-title {{ font-weight: 700; font-size: 13.5px; }}
+  .toolbar-actions {{ display: flex; gap: 8px; flex-wrap: wrap; }}
+  .btn {{
+    border: 1px solid #475569;
+    background: #1e293b;
+    color: #f8fafc;
+    padding: 6px 12px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }}
+  .btn:hover {{ background: #334155; }}
+  .btn:disabled {{ opacity: 0.55; cursor: not-allowed; }}
+  .btn-primary {{ background: #2563eb; border-color: #3b82f6; }}
+  .btn-primary:hover {{ background: #1d4ed8; }}
+  .btn-approve {{ background: #059669; border-color: #10b981; }}
+  .btn-approve:hover {{ background: #047857; }}
+  .toast {{ font-size: 11.5px; color: #86efac; margin-left: 8px; }}
+
+  .submitted-banner {{
+    display: none;
+    max-width: 210mm;
+    margin: 0 auto 14px;
+    padding: 12px 15px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+  }}
+  .submitted-banner.ok {{ display: block; background: #ecfdf5; color: #065f46; border: 1px solid #10b981; }}
+
+  .sheet {{
+    width: 210mm;
+    max-width: 100%;
+    margin: 0 auto;
+    padding: 12mm 13mm;
+    background: #ffffff;
+    border-radius: 6px;
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.14);
+  }}
+  .sheet-header {{
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    border-bottom: 2px solid var(--ink);
+    padding-bottom: 9px;
+    margin-bottom: 12px;
+  }}
+  .sheet-header h1 {{ margin: 0; font-size: 20px; letter-spacing: -0.02em; }}
+  .sheet-header .sub {{ color: var(--muted); font-size: 12px; margin-top: 3px; }}
+  .badge {{
+    display: inline-block;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 700;
+    font-size: 10.5px;
+  }}
+
+  .steps {{
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    margin-bottom: 14px;
+  }}
+  .step {{
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--soft);
+    font-size: 10.8px;
+    color: var(--muted);
+  }}
+  .step.active {{
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 700;
+  }}
+
+  .card {{
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 11px 13px;
+    margin-bottom: 11px;
+    background: #ffffff;
+  }}
+  .card.invalid {{ border-color: var(--bad); background: #fef2f2; }}
+  .card-head {{
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-bottom: 4px;
+  }}
+  .card-title {{
+    font-size: 12px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--accent);
+  }}
+  .req {{ font-size: 10.5px; color: var(--bad); font-weight: 700; }}
+  .opt {{ font-size: 10.5px; color: var(--muted); }}
+  .hint {{ font-size: 11.5px; color: var(--muted); margin-bottom: 7px; }}
+  .error-msg {{ display: none; color: var(--bad); font-size: 11.5px; font-weight: 600; margin-top: 4px; }}
+  .card.invalid .error-msg {{ display: block; }}
+
+  .chips {{ display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }}
+  .chip {{
+    border: 1px solid var(--border);
+    background: var(--soft);
+    color: var(--ink);
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 11.3px;
+    cursor: pointer;
+  }}
+  .chip:hover {{ border-color: var(--accent); }}
+  .chip.on {{
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #ffffff;
+    font-weight: 600;
+  }}
+
+  .depth-row {{ display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }}
+  .depth-pill {{
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    font-size: 11.5px;
+    background: var(--soft);
+    cursor: pointer;
+  }}
+
+  textarea {{
+    width: 100%;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+    font: inherit;
+    font-size: 12.5px;
+    line-height: 1.45;
+    resize: vertical;
+    min-height: 62px;
+    color: var(--ink);
+    background: #ffffff;
+  }}
+  textarea:focus {{ outline: 2px solid #93c5fd; border-color: var(--accent); }}
+  #p0-goal {{ min-height: 82px; }}
+  #p0-refs {{ min-height: 46px; }}
+
+  .footer-bar {{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 14px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    font-size: 11.5px;
+    color: var(--muted);
+  }}
+</style>
+</head>
+<body>
+
+<div class="toolbar">
+  <div>
+    <span class="toolbar-title">2A4 — Page 0 Intake</span>
+    <span id="toast" class="toast"></span>
+  </div>
+  <div class="toolbar-actions">
+    {toolbar_buttons}
+  </div>
+</div>
+<div id="submitted-banner" class="submitted-banner" role="status" aria-live="polite"></div>
+
+<main class="sheet">
+  <header class="sheet-header">
+    <div>
+      <h1>Page 0 — Project Brief</h1>
+      <div class="sub">Fill in what you want to build. Your agent will decide the stack, skills, fan-out plan, and visuals on Page 1 &amp; Page 2.</div>
+    </div>
+    <div><span class="badge">Step 1 of 3</span></div>
+  </header>
+
+  <div class="steps">
+    <div class="step active">1. Page 0 · Fill Brief</div>
+    <div class="step">2. Page 1 · Plan &amp; Q&amp;A</div>
+    <div class="step">3. Page 2 · Visuals &amp; C4</div>
+    <div class="step">4. Fan-Out Build</div>
+  </div>
+
+  <section class="card" id="card-goal">
+    <div class="card-head">
+      <label class="card-title" for="p0-goal">1. Main Prompt / Goal</label>
+      <span class="req">Required</span>
+    </div>
+    <div class="hint">What are you building, and what problem should it solve? Plain words are fine.</div>
+    <textarea id="p0-goal" placeholder="e.g. Parse incoming PDF invoices, check them against purchase orders in Postgres, and post a daily digest of anomalies to Slack.">{esc(pre.get("goal", ""))}</textarea>
+    <div class="error-msg">Please describe your goal before generating the 2A4 spec.</div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <label class="card-title" for="p0-target">2. Target, Output, Users &amp; Format</label>
+      <span class="opt">Pick chips and/or describe</span>
+    </div>
+    <div class="hint">Who will use this, and what does the finished deliverable look like?</div>
+    <div class="chips">{format_chip_html}</div>
+    <textarea id="p0-target" placeholder="e.g. Finance ops team of 4; output is a daily Slack summary with approve/flag actions plus a CSV attachment.">{esc(pre.get("target", ""))}</textarea>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <label class="card-title" for="p0-constraints">3. Constraints &amp; Non-Goals</label>
+      <span class="opt">Optional</span>
+    </div>
+    <div class="hint">Budget, timeline, stack or hosting limits, privacy/security rules, or things to leave out.</div>
+    <div class="chips">{constraint_chip_html}</div>
+    <textarea id="p0-constraints" placeholder="e.g. Under $50/mo infra, no external LLM training on invoice data, ship MVP in 1 week, reuse existing Postgres.">{esc(pre.get("constraints", ""))}</textarea>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <label class="card-title" for="p0-domain">4. Your Domain &amp; Skills</label>
+      <span class="opt">Calibrates depth &amp; jargon</span>
+    </div>
+    <div class="hint">Your profession, tools or languages you already know, and how technical the plan should be.</div>
+    <div class="depth-row">{depth_html}</div>
+    <textarea id="p0-domain" placeholder="e.g. Operations engineer comfortable with Python, SQL, and Docker; prefer low-maintenance code.">{esc(pre.get("domain", ""))}</textarea>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <label class="card-title" for="p0-refs">5. Extra Context or References</label>
+      <span class="opt">Optional</span>
+    </div>
+    <div class="hint">Existing repo/folder notes, links, or tools you want it inspired by.</div>
+    <textarea id="p0-refs" placeholder="e.g. Must fit into our existing monorepo under apps/billing; inspired by ...">{esc(pre.get("references", ""))}</textarea>
+  </section>
+
+  <div class="footer-bar">
+    <span>Tip: press <strong>Ctrl/Cmd + Enter</strong> to submit.</span>
+    <span>The agent will draft Page 1 (plan &amp; Q&amp;A) + Page 2 (visuals) before writing any code.</span>
+  </div>
+</main>
+
+<script>
+const SERVE_MODE = {serve_flag};
+const SUBMIT_TOKEN = {token_json};
+
+function toggleChip(btn) {{
+  btn.classList.toggle("on");
+}}
+
+function selectedChips(group) {{
+  return Array.from(document.querySelectorAll(`.chip.on[data-group="${{group}}"]`)).map(b => b.dataset.value);
+}}
+
+function showToast(msg) {{
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  setTimeout(() => {{ if (el.textContent === msg) el.textContent = ""; }}, 3000);
+}}
+
+function collectIntake() {{
+  const formats = selectedChips("format");
+  const constraint_tags = selectedChips("constraint");
+  const depthEl = document.querySelector('input[name="p0_depth"]:checked');
+  const depth = depthEl ? depthEl.value : "";
+
+  const targetText = document.getElementById("p0-target").value.trim();
+  const constraintText = document.getElementById("p0-constraints").value.trim();
+  const domainText = document.getElementById("p0-domain").value.trim();
+
+  const target = [formats.length ? "Format: " + formats.join(", ") : "", targetText].filter(Boolean).join(" — ");
+  const constraints = [constraint_tags.join(", "), constraintText].filter(Boolean).join(" — ");
+  const domain = [depth ? "Depth: " + depth : "", domainText].filter(Boolean).join(" — ");
+
+  return {{
+    stage: "page0",
+    goal: document.getElementById("p0-goal").value.trim(),
+    target: target,
+    formats: formats,
+    constraints: constraints,
+    constraint_tags: constraint_tags,
+    domain: domain,
+    depth: depth,
+    references: document.getElementById("p0-refs").value.trim()
+  }};
+}}
+
+function formatIntakeMarkdown(p) {{
+  const lines = [
+    "## 2A4 Page 0 — Project Brief",
+    "",
+    "- **Goal:** " + (p.goal || "(not provided)"),
+    "- **Target / Output / Users / Format:** " + (p.target || "(not provided)"),
+    "- **Constraints:** " + (p.constraints || "(none specified)"),
+    "- **Domain & Skills:** " + (p.domain || "(not specified)")
+  ];
+  if (p.references) {{
+    lines.push("- **References:** " + p.references);
+  }}
+  return lines.join("\\n");
+}}
+
+function loadExample() {{
+  document.getElementById("p0-goal").value = "Parse incoming PDF/email invoices, flag anomalies against purchase orders, and post a daily approval digest to Slack.";
+  document.getElementById("p0-target").value = "Finance ops team (4 people); output is a Slack Block Kit digest + CSV export + audit log.";
+  document.getElementById("p0-constraints").value = "Under $50/mo infra, no external LLM training on invoice data, ship MVP in 1 week, Postgres already available.";
+  document.getElementById("p0-domain").value = "Operations engineer comfortable with Python, SQL, and Docker; wants low-maintenance code.";
+  document.getElementById("p0-refs").value = "";
+  document.querySelectorAll(".chip").forEach(b => {{
+    b.classList.toggle("on", b.dataset.value === "Bot / Automation" || b.dataset.value === "No external data egress");
+  }});
+  document.getElementById("card-goal").classList.remove("invalid");
+  showToast("Loaded example brief.");
+}}
+
+function clearForm() {{
+  ["p0-goal", "p0-target", "p0-constraints", "p0-domain", "p0-refs"].forEach(id => {{
+    document.getElementById(id).value = "";
+  }});
+  document.querySelectorAll(".chip.on").forEach(b => b.classList.remove("on"));
+  document.getElementById("card-goal").classList.remove("invalid");
+  showToast("Cleared.");
+}}
+
+function copyIntake() {{
+  const payload = collectIntake();
+  if (!payload.goal) {{
+    document.getElementById("card-goal").classList.add("invalid");
+    document.getElementById("p0-goal").focus();
+    return;
+  }}
+  const text = formatIntakeMarkdown(payload);
+  if (navigator.clipboard && navigator.clipboard.writeText) {{
+    navigator.clipboard.writeText(text).then(() => showToast("Copied Page 0 brief!"));
+  }} else {{
+    prompt("Copy your Page 0 brief:", text);
+  }}
+}}
+
+async function submitIntake() {{
+  if (!SERVE_MODE) return copyIntake();
+  const payload = collectIntake();
+  const goalCard = document.getElementById("card-goal");
+  if (!payload.goal) {{
+    goalCard.classList.add("invalid");
+    document.getElementById("p0-goal").focus();
+    return;
+  }}
+  goalCard.classList.remove("invalid");
+
+  const btn = document.getElementById("btn-submit");
+  if (btn) btn.disabled = true;
+  try {{
+    const res = await fetch("/submit", {{
+      method: "POST",
+      headers: {{
+        "Content-Type": "application/json",
+        "X-2A4-Token": SUBMIT_TOKEN
+      }},
+      body: JSON.stringify(payload)
+    }});
+    if (!res.ok) throw new Error("Server returned " + res.status);
+    const banner = document.getElementById("submitted-banner");
+    banner.className = "submitted-banner ok";
+    banner.textContent = "Page 0 sent to your agent! It is drafting Page 1 (plan & Q&A) and Page 2 (visuals) now — your 2A4 spec sheet will open next.";
+    showToast("Sent to agent!");
+  }} catch (err) {{
+    if (btn) btn.disabled = false;
+    showToast("Could not reach agent (" + err.message + "). Use Copy Brief instead.");
+  }}
+}}
+
+document.addEventListener("keydown", (ev) => {{
+  if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter") {{
+    ev.preventDefault();
+    submitIntake();
+  }}
+}});
+document.getElementById("p0-goal").addEventListener("input", () => {{
+  document.getElementById("card-goal").classList.remove("invalid");
+}});
+</script>
+</body>
+</html>
+"""
+
+
+def format_intake_markdown(payload: dict[str, Any]) -> str:
+    lines = [
+        "## 2A4 Page 0 — Project Brief",
+        "",
+        f"- **Goal:** {payload.get('goal') or '(not provided)'}",
+        f"- **Target / Output / Users / Format:** {payload.get('target') or '(not provided)'}",
+        f"- **Constraints:** {payload.get('constraints') or '(none specified)'}",
+        f"- **Domain & Skills:** {payload.get('domain') or '(not specified)'}",
+    ]
+    refs = (payload.get("references") or "").strip()
+    if refs:
+        lines.append(f"- **References:** {refs}")
+    lines.extend(
+        [
+            "",
+            "Next: Decide stack, skills, fan-out plan, folder structure, questions, C4 visuals, and output preview -> write 2a4-spec.json -> run --serve.",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _serve_html_once(
+    render_fn: Any,
+    validate_payload: Any,
     *,
     port: int = 0,
     open_browser: bool = True,
     on_ready: Any = None,
+    ready_label: str = "2A4 sheet",
+    wait_label: str = "submission in browser",
 ) -> dict[str, Any]:
-    """Serve the interactive 2A4 sheet locally and block until the user submits."""
+    """Serve an HTML page on 127.0.0.1 and block until one valid POST /submit arrives."""
     token = secrets.token_urlsafe(24)
-    html_bytes = render_html(spec, serve_mode=True, submit_token=token).encode("utf-8")
+    html_bytes = render_fn(token).encode("utf-8")
     result: dict[str, Any] = {}
     submitted = threading.Event()
 
-    class ReviewHandler(BaseHTTPRequestHandler):
+    class SessionHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             return
 
@@ -1094,8 +1622,7 @@ def serve_review(
                     raise ValueError("invalid content length")
                 body = self.rfile.read(length)
                 payload = json.loads(body.decode("utf-8"))
-                if not isinstance(payload, dict) or payload.get("decision") not in ("approve", "revise"):
-                    raise ValueError("decision must be 'approve' or 'revise'")
+                ack = validate_payload(payload)
             except Exception as exc:
                 err = json.dumps({"error": str(exc)}).encode("utf-8")
                 self.send_response(400)
@@ -1109,7 +1636,7 @@ def serve_review(
                 result.update(payload)
                 submitted.set()
 
-            resp = json.dumps({"ok": True, "decision": payload["decision"]}).encode("utf-8")
+            resp = json.dumps(ack).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(resp)))
@@ -1117,15 +1644,15 @@ def serve_review(
             self.wfile.write(resp)
             threading.Thread(target=self.server.shutdown, daemon=True).start()
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), ReviewHandler)
+    server = ThreadingHTTPServer(("127.0.0.1", port), SessionHandler)
     actual_port = server.server_address[1]
     url = f"http://127.0.0.1:{actual_port}/"
 
     if on_ready is not None:
         on_ready(url, token)
     else:
-        print(f"Serving 2A4 review sheet at {url}", file=sys.stderr, flush=True)
-        print("Waiting for Approve & Build or Request Changes in browser (Ctrl+C to cancel)...", file=sys.stderr, flush=True)
+        print(f"Serving {ready_label} at {url}", file=sys.stderr, flush=True)
+        print(f"Waiting for {wait_label} (Ctrl+C to cancel)...", file=sys.stderr, flush=True)
 
     if open_browser:
         try:
@@ -1141,17 +1668,111 @@ def serve_review(
     return result
 
 
+def serve_intake(
+    prefill: dict[str, str] | None = None,
+    *,
+    port: int = 0,
+    open_browser: bool = True,
+    on_ready: Any = None,
+) -> dict[str, Any]:
+    """Serve the Page 0 intake form locally and block until the user submits."""
+    def validate_intake(payload: Any) -> dict[str, Any]:
+        if not isinstance(payload, dict) or not str(payload.get("goal", "")).strip():
+            raise ValueError("goal is required")
+        return {"ok": True, "stage": "page0"}
+
+    return _serve_html_once(
+        lambda tok: render_intake_html(prefill, serve_mode=True, submit_token=tok),
+        validate_intake,
+        port=port,
+        open_browser=open_browser,
+        on_ready=on_ready,
+        ready_label="2A4 Page 0 intake",
+        wait_label="Page 0 brief submission in browser",
+    )
+
+
+def serve_review(
+    spec: dict[str, Any],
+    *,
+    port: int = 0,
+    open_browser: bool = True,
+    on_ready: Any = None,
+) -> dict[str, Any]:
+    """Serve the interactive 2A4 sheet locally and block until the user submits."""
+    def validate_review(payload: Any) -> dict[str, Any]:
+        if not isinstance(payload, dict) or payload.get("decision") not in ("approve", "revise"):
+            raise ValueError("decision must be 'approve' or 'revise'")
+        return {"ok": True, "decision": payload["decision"]}
+
+    return _serve_html_once(
+        lambda tok: render_html(spec, serve_mode=True, submit_token=tok),
+        validate_review,
+        port=port,
+        open_browser=open_browser,
+        on_ready=on_ready,
+        ready_label="2A4 review sheet",
+        wait_label="Approve & Build or Request Changes in browser",
+    )
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Render or serve a 2A4 JSON spec as a two-A4 interactive HTML sheet.")
-    parser.add_argument("spec", type=Path, help="Path to 2A4 JSON spec file")
-    parser.add_argument("--out", type=Path, help="Write standalone HTML to this path (defaults to <spec-stem>.html when not using --serve)")
+    parser = argparse.ArgumentParser(description="Open Page 0 intake or render/serve a 2A4 JSON spec as a two-A4 interactive HTML sheet.")
+    parser.add_argument("spec", nargs="?", type=Path, help="Path to 2A4 JSON spec file (omit when using --intake)")
+    parser.add_argument("--intake", action="store_true", help="Open the interactive Page 0 intake form in the browser and print the filled brief to stdout")
+    parser.add_argument("--goal", default="", help="With --intake, pre-fill the Goal field")
+    parser.add_argument("--target", default="", help="With --intake, pre-fill the Target/Output/Users/Format field")
+    parser.add_argument("--constraints", default="", help="With --intake, pre-fill the Constraints field")
+    parser.add_argument("--domain", default="", help="With --intake, pre-fill the Domain & Skills field")
+    parser.add_argument("--references", default="", help="With --intake, pre-fill the Extra Context / References field")
+    parser.add_argument("--out", type=Path, help="Write standalone HTML to this path (defaults to <spec-stem>.html when rendering a spec without --serve)")
     parser.add_argument("--check", action="store_true", help="Validate spec JSON only without writing HTML")
-    parser.add_argument("--serve", action="store_true", help="Serve locally, open in browser, wait for review submission, and print feedback to stdout")
-    parser.add_argument("--port", type=int, default=0, help="Localhost port for --serve (default: 0 for an auto-selected free port)")
-    parser.add_argument("--no-open", action="store_true", help="With --serve, print the URL instead of opening the browser")
-    parser.add_argument("--format", choices=("markdown", "json"), default="markdown", help="Output format for --serve submission (default: markdown)")
-    parser.add_argument("--response-out", type=Path, help="With --serve, also write the structured JSON response to this file")
+    parser.add_argument("--serve", action="store_true", help="Serve spec locally, open in browser, wait for review submission, and print feedback to stdout")
+    parser.add_argument("--no-serve", action="store_true", help="With --intake and --out, write a static Page 0 HTML file without starting a server")
+    parser.add_argument("--port", type=int, default=0, help="Localhost port for --intake / --serve (default: 0 for an auto-selected free port)")
+    parser.add_argument("--no-open", action="store_true", help="With --intake / --serve, print the URL instead of opening the browser")
+    parser.add_argument("--format", choices=("markdown", "json"), default="markdown", help="Output format for --intake / --serve submission (default: markdown)")
+    parser.add_argument("--response-out", type=Path, help="With --intake / --serve, also write the structured JSON response to this file")
     args = parser.parse_args()
+
+    if args.intake:
+        prefill = {
+            "goal": args.goal,
+            "target": args.target,
+            "constraints": args.constraints,
+            "domain": args.domain,
+            "references": args.references,
+        }
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(render_intake_html(prefill, serve_mode=False), encoding="utf-8")
+            if args.no_serve:
+                print(f"Wrote {args.out}")
+                return 0
+            print(f"Wrote static copy to {args.out}", file=sys.stderr, flush=True)
+        elif args.no_serve:
+            print("--no-serve requires --out", file=sys.stderr)
+            return 1
+
+        try:
+            intake = serve_intake(prefill, port=args.port, open_browser=not args.no_open)
+        except KeyboardInterrupt:
+            print("\nCancelled before submission.", file=sys.stderr)
+            return 130
+        if not intake:
+            print("No intake received.", file=sys.stderr)
+            return 1
+        if args.response_out:
+            args.response_out.parent.mkdir(parents=True, exist_ok=True)
+            args.response_out.write_text(json.dumps(intake, indent=2) + "\n", encoding="utf-8")
+        if args.format == "json":
+            print(json.dumps(intake, indent=2))
+        else:
+            print(format_intake_markdown(intake))
+        return 0
+
+    if not args.spec:
+        parser.error("provide a spec JSON path, or use --intake to open the Page 0 form")
 
     try:
         data = json.loads(args.spec.read_text(encoding="utf-8"))
