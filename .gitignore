@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+.DS_Store
+2a4-spec.json
+2a4-spec.html
