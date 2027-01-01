@@ -59,7 +59,7 @@ The script needs only Python 3.9 or later and no packages. `--serve` starts a lo
 
 **Page 2, landscape. Visuals.** The aim is that a person understands the whole system, and what they will get, at a glance:
 
-1. C4 diagram with `person`, `system`, `container`, `component`, `database`, and `external` nodes and labeled edges. Nodes can be dragged; updated positions are returned on submit. If a draw.io tool is available, or the user asks for an editable diagram, also export a `.drawio.svg`.
+1. C4 diagram with `person`, `system`, `container`, `component`, `database`, and `external` nodes and labeled edges. Nodes can be dragged, zoomed, inspected, and annotated with component notes; updated positions and notes are returned on submit. If a draw.io tool is available, or the user asks for an editable diagram, also export a `.drawio.svg`.
 2. Fan-out graph: orchestrator, then worker slices, then the verify and merge gate. The renderer draws this from the agent plan.
 3. Output preview: a wireframe, terminal transcript, message, or file sketch of the finished result.
 
@@ -67,7 +67,7 @@ The script needs only Python 3.9 or later and no packages. `--serve` starts a lo
 
 Before or alongside opening the sheet, give the user a short summary in chat: the Page 0 assumptions, the stack, the worker count, what you need from them, and the numbered questions (plus the URL or file path if you used `--no-open` or `--out`).
 
-- **If the submission says `Decision: REVISE`:** apply their edits, answers, extra requirements, and any dragged C4 coordinates to `2a4-spec.json`, then run `--serve` again.
+- **If the submission says `Decision: REVISE`:** apply their edits, answers, extra requirements, component notes, and any dragged C4 coordinates to `2a4-spec.json`, then run `--serve` again.
 - **If the submission says `Decision: APPROVE`** (or the user approves in chat): continue to step 5.
 
 Do not write implementation code until the sheet is approved.

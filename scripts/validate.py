@@ -65,6 +65,9 @@ def check_examples(errors: list[str]) -> None:
         renderer = folder / "scripts" / "render_2a4.py"
         if not renderer.exists():
             continue
+        for asset in ("styles.css", "spec.js", "intake.js"):
+            if not (folder / "assets" / asset).exists():
+                errors.append(f"{folder.name}: missing asset assets/{asset}")
         for example in sorted((folder / "templates").glob("*.json")):
             run = subprocess.run(
                 [sys.executable, str(renderer), str(example), "--check"],
